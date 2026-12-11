@@ -137,13 +137,14 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
         authorization_endpoint: `${BASE_URL}/v1/oauth/authorize`,
         token_endpoint: `${BASE_URL}/v1/oauth/token`,
         jwks_uri: `${BASE_URL}/.well-known/jwks.json`,
+        pq_jwks_uri: `${BASE_URL}/.well-known/jwks-pq.json`,
         end_session_endpoint: `${BASE_URL}/v1/oauth/logout`,
         revocation_endpoint: `${BASE_URL}/oauth/revoke`,
         code_challenge_methods_supported: ["S256"],
         authorization_response_iss_parameter_supported: true,
       });
     }
-    if (route === "GET /.well-known/jwks.json") {
+    if (route === "GET /.well-known/jwks.json" || route === "GET /.well-known/jwks-pq.json") {
       return Response.json({ keys: [{ kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, kid, use: "sig", alg: "ES256" }] });
     }
     if (route === "POST /v1/oauth/token") {

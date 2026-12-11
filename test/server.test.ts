@@ -65,6 +65,15 @@ async function redirectOf(promise: Promise<unknown>): Promise<string> {
   throw new Error("expected a redirect");
 }
 
+describe("ID token verification", () => {
+  it("reads the key set that also holds the ML-DSA keys (pq_jwks_uri)", async () => {
+    await signIn(qeetId, qeet);
+    const paths = qeet.calls.map((call) => call.path);
+    expect(paths).toContain("/.well-known/jwks-pq.json");
+    expect(paths).not.toContain("/.well-known/jwks.json");
+  });
+});
+
 describe("getSession", () => {
   it("is null when nobody is signed in", async () => {
     expect(await qeetId.getSession()).toBeNull();

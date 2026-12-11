@@ -226,14 +226,16 @@ export class Oidc {
   }
 
   #tokenVerifier(document: DiscoveryDocument): TokenVerifier {
-    if (this.#verifier?.issuer !== document.issuer || this.#verifier.jwksUrl !== document.jwks_uri) {
+    // The key set with the ML-DSA keys too, so an application signed with ML-DSA verifies; ES256 keys are in both.
+    const jwksUrl = typeof document.pq_jwks_uri === "string" ? document.pq_jwks_uri : document.jwks_uri;
+    if (this.#verifier?.issuer !== document.issuer || this.#verifier.jwksUrl !== jwksUrl) {
       const verifier = new TokenVerifier({
         issuer: document.issuer,
         audience: this.#config.clientId,
-        jwksUrl: document.jwks_uri,
+        jwksUrl,
         ...(this.#config.fetch === undefined ? {} : { fetch: this.#config.fetch }),
       });
-      this.#verifier = { issuer: document.issuer, jwksUrl: document.jwks_uri, verifier };
+      this.#verifier = { issuer: document.issuer, jwksUrl, verifier };
     }
     return this.#verifier.verifier;
   }
