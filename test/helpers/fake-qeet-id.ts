@@ -216,7 +216,7 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
     issueRefreshTokens: true,
     postQuantum: true,
     pqJwksUri: `${BASE_URL}/.well-known/jwks-pq.json`,
-    keySetCacheControl: "max-age=3600",
+    keySetCacheControl: "public, max-age=3600",
     refreshTokens: [],
     async fetch(input, init) {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);

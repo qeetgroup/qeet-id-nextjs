@@ -61,7 +61,8 @@ the package's exports and boundaries.
 
 - Concurrent renewals of one session in separate server instances can still trip Qeet ID's reuse detection
   (ADR-0003), and a process that holds no access token renews (ADR-0005). Safe where Qeet ID has its 30 s
-  refresh grace window (with post-quantum tokens on); elsewhere one instance or sticky sessions.
+  refresh grace window (with post-quantum tokens on, until the replacement is used); elsewhere one instance or
+  sticky sessions.
 - Back-channel logout isn't handled: there is no server-side session store.
 
 ## Documentation authority

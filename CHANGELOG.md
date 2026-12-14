@@ -27,9 +27,11 @@ All notable changes to Qeet ID for Next.js are documented here. The format follo
 - **The proxy renews in advance when its process holds no access token** for the session (after a restart, or
   on another instance), so the render's Server Components have one. Requests reaching it together make one call.
 - **Several server instances:** a process that holds no access token renews, so two instances may renew the same
-  session at once. Qeet ID servers with post-quantum tokens on (discovery names `pq_jwks_uri`) give a just-rotated refresh token a 30-second grace window, so the second gets the same new tokens and several instances are safe. Elsewhere Qeet
-  ID sees the refresh token used twice and ends the person's sessions in the application: run one instance, or
-  send each session to one instance (sticky sessions).
+  session at once. Qeet ID servers with post-quantum tokens on (discovery names `pq_jwks_uri`) give a just-rotated
+  refresh token a 30-second grace window: presented again within 30 seconds, before its replacement is used, it
+  gets the same new tokens, so instances renewing together are safe. Outside that window, or without it, Qeet ID
+  sees the refresh token used twice and ends the person's sessions in the application: run one instance, or send
+  each session to one instance (sticky sessions).
 - **Post-quantum ID tokens.** An application whose tokens Qeet ID signs with ML-DSA-65 or ML-DSA-87 (FIPS 204,
   RFC 9964) now signs people in. ES256 keys come from `jwks_uri`. ML-DSA keys come from `pq_jwks_uri` when the
   discovery document has it. Without it (post-quantum tokens off), only ES256 is accepted, as before. A `pq_jwks_uri`

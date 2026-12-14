@@ -34,7 +34,7 @@ a second use of a spent one revokes every token of the application for the perso
 - The cookie is about 0.8 KB whatever signs the tokens.
 - A process that holds no access token renews, so two instances may present the same refresh token at once. Qeet
   ID's 30-second reuse grace window (owner decision, 14 December 2026; on where post-quantum tokens are on) gives
-  the second the same new tokens. Without it Qeet ID ends the person's sessions in the application, and one
+  the second the same new tokens while the replacement is unused. Without it Qeet ID ends the person's sessions in the application, and one
   instance or sticky sessions are needed.
 - In a Server Component, an access token is available when this process holds one, which the proxy sees to.
 - Signing out asks the person to confirm at Qeet ID.
