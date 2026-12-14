@@ -340,7 +340,7 @@ Sign-in verifies them with nothing to configure:
 
 | | |
 |:--|:--|
-| 🔑 **Keys** | From Qeet ID's discovery document, never from the token. ES256 keys come from `jwks_uri`. ML-DSA keys come from `pq_jwks_uri`, which Qeet ID names only where post-quantum tokens are on, and which must be https on `jwks_uri`'s origin. Without it, only ES256 is accepted |
+| 🔑 **Keys** | From Qeet ID's discovery document, never from the token. ES256 keys come from `jwks_uri`. ML-DSA keys come from `pq_jwks_uri`, which Qeet ID names only where post-quantum tokens are on. Without it, only ES256 is accepted. One that isn't https on `jwks_uri`'s origin fails closed: sign-in comes back as `session_unavailable` and the server's log says why |
 | 🧮 **Algorithms** | ES256, ML-DSA-65 and ML-DSA-87. Each key verifies only its own algorithm; `none` and HMAC are refused |
 | ⏱️ **Caching** | The discovery document for an hour. The keys for their key set's `max-age`, held between 30 seconds and an hour (5 minutes without one). Keys held through an outage stop working an hour after they were fetched. A key not yet known makes it read the keys once more, at most every 30 seconds, before the token is refused |
 | 🔁 **Switching** | Post-quantum tokens turned on after discovery was read are picked up at the first ML-DSA sign-in; turned off, ES256 sign-ins go on without an error |

@@ -40,6 +40,7 @@ const LOOKUP_TIMEOUT_MS = 5_000;
 const ML_DSA_ALGORITHMS: ReadonlySet<string> = new Set(["ML-DSA-65", "ML-DSA-87"]);
 /** Discovery is read again early, for a post-quantum token, at most this often. */
 const REDISCOVERY_COOLDOWN_MS = 30_000;
+const FOREIGN_PQ_JWKS_URI = "Qeet ID's discovery document names a pq_jwks_uri that isn't an https URL on jwks_uri's origin.";
 
 /** A sign-in that failed at the callback, with the code the return path carries. Internal. */
 export class SignInFailure extends Error {
@@ -138,6 +139,11 @@ export class Oidc {
       document = await this.discovery();
     } catch (error) {
       throw new SignInFailure("session_unavailable", "Qeet ID's discovery document could not be read.", { cause: error });
+    }
+    try {
+      pqJwksUrl(document);
+    } catch (error) {
+      throw new SignInFailure("session_unavailable", FOREIGN_PQ_JWKS_URI, { cause: error });
     }
     // RFC 9207 §2.4: a server that says it sends `iss` must send the right one.
     if ((iss !== null || document.authorization_response_iss_parameter_supported === true) && iss !== document.issuer) {
@@ -350,14 +356,21 @@ function userFrom(claims: Record<string, unknown>): StoredSession["user"] {
   };
 }
 
-/** Discovery's `pq_jwks_uri` if it is https on `jwks_uri`'s origin; otherwise post-quantum is off. */
+/** Discovery's `pq_jwks_uri`, `undefined` with post-quantum off; fails closed unless https on `jwks_uri`'s origin. */
 function pqJwksUrl(document: DiscoveryDocument): string | undefined {
-  if (typeof document.pq_jwks_uri !== "string") return undefined;
+  const value = document.pq_jwks_uri;
+  if (typeof value !== "string" || value === "") return undefined;
+  if (isHttpsOnOrigin(value, document.jwks_uri)) return value;
+  console.error(`[@qeet-id/nextjs] A sign-in was refused: ${FOREIGN_PQ_JWKS_URI}`);
+  throw new TokenVerificationError("jwks_unavailable", FOREIGN_PQ_JWKS_URI);
+}
+
+function isHttpsOnOrigin(url: string, sibling: string): boolean {
   try {
-    const url = new URL(document.pq_jwks_uri);
-    return url.protocol === "https:" && url.origin === new URL(document.jwks_uri).origin ? url.href : undefined;
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.origin === new URL(sibling).origin;
   } catch {
-    return undefined;
+    return false;
   }
 }
 

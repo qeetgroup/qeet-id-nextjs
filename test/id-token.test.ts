@@ -101,10 +101,14 @@ describe("which key sets", () => {
     expect(logged).not.toHaveBeenCalled();
   });
 
-  it.each(BAD_PQ_JWKS_URIS)("ignores a pq_jwks_uri that %s, and signs in with ES256", async (_, uri) => {
+  it.each(BAD_PQ_JWKS_URIS)("fails closed when pq_jwks_uri %s, before exchanging the code, and logs why", async (_, uri) => {
     qeet.pqJwksUri = uri;
-    expect(await signInAt(START)).toBe(SIGNED_IN);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await signInAt(START)).toBe(`${APP_URL}/invoices?authError=session_unavailable`);
+    expect(qeet.callsTo("POST /v1/oauth/token")).toHaveLength(0);
     expect(fetched).not.toContain(uri);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(String(logged.mock.calls[0]?.[0])).toContain("pq_jwks_uri that isn't an https URL on jwks_uri's origin");
   });
 
   it("never takes the key set or the key from the token", async () => {
@@ -162,13 +166,6 @@ describe.runIf(ML_DSA)("ML-DSA ID tokens", () => {
     expect(qeet.callsTo(DISCOVERY)).toHaveLength(2);
     expect(await signInAt(START + SECOND)).toBe(REFUSED);
     expect(qeet.callsTo(DISCOVERY)).toHaveLength(2);
-  });
-
-  it.each(BAD_PQ_JWKS_URIS)("refuses one when pq_jwks_uri %s", async (_, uri) => {
-    qeet.pqJwksUri = uri;
-    signIdTokensWith(await publishedKey("ML-DSA-65"));
-    expect(await signInAt(START)).toBe(REFUSED);
-    expect(fetched).not.toContain(uri);
   });
 
   it("verifies one at once when post-quantum tokens are turned on after discovery was read", async () => {

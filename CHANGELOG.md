@@ -10,8 +10,9 @@ All notable changes to Qeet ID for Next.js are documented here. The format follo
 
 - **Post-quantum ID tokens.** An application whose tokens Qeet ID signs with ML-DSA-65 or ML-DSA-87 (FIPS 204,
   RFC 9964) now signs people in. ES256 keys come from `jwks_uri`. ML-DSA keys come from `pq_jwks_uri` when the
-  discovery document has it, only if it is https on `jwks_uri`'s origin. Without it (post-quantum tokens off), only
-  ES256 is accepted, as before. Key URLs come from discovery, never from the token. Each key verifies only its own
+  discovery document has it. Without it (post-quantum tokens off), only ES256 is accepted, as before. A `pq_jwks_uri`
+  that isn't https on `jwks_uri`'s origin fails closed: the sign-in is `session_unavailable` and the server's log
+  says why. Key URLs come from discovery, never from the token. Each key verifies only its own
   algorithm, and `none` and HMAC are refused, through `@qeet-id/node`'s `TokenVerifier`.
 - **Keys are kept for at most an hour.** The verifier is rebuilt with each hourly discovery read, so keys held
   through an outage stop working an hour after they were fetched. Post-quantum tokens turned on since discovery was
