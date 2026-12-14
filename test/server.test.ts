@@ -1,5 +1,6 @@
+import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type CookieJar, post, signIn, testQeetID } from "./helpers/browser.js";
+import { APP_URL, type CookieJar, post, signIn, testQeetID } from "./helpers/browser.js";
 import { MEERA, ORGANIZATION_ID, type FakeQeetID, fakeQeetID } from "./helpers/fake-qeet-id.js";
 import { AccessTokenError, type QeetIDNext, QeetIDError, RETURN_TO_HEADER } from "../src/index.js";
 
@@ -208,6 +209,18 @@ describe("getAccessToken", () => {
       .catch((caught: unknown) => caught);
     expect((error as AccessTokenError).code).toBe("cookies_read_only");
     expect(refreshes()).toHaveLength(0);
+  });
+
+  it("gives a Server Component a token after a restart, once the proxy has renewed", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const restarted = testQeetID(qeet);
+    const response = await restarted.proxy()(new NextRequest(new URL("/invoices", APP_URL), { headers: { cookie: jar.header() } }));
+    // The render reads the cookies the proxy forwarded with the request.
+    const header = response.headers.get("x-middleware-request-cookie") ?? "";
+    request.cookies = new Map(header.split("; ").map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
+    request.readOnly = true;
+    expect(await restarted.getAccessToken()).toMatch(/^eyJ/);
+    expect(refreshes()).toHaveLength(1);
   });
 
   it("forgets the held token at sign-out: a copy of the cookie kept past it gets none", async () => {

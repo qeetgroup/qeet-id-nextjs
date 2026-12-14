@@ -1,7 +1,8 @@
 /**
  * The proxy (Next.js 16's `proxy.ts`, formerly middleware): renews sessions
- * ahead of expiry, where the cookie can be written, and sends signed-out
- * visitors of protected paths to sign in.
+ * ahead of expiry, or when this process holds no access token, where the
+ * cookie can be written, and sends signed-out visitors of protected paths to
+ * sign in.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import type { ErrorResponse } from "@qeet-id/react/contract";
@@ -47,7 +48,8 @@ export function createProxy(config: Config, store: SessionStore, oidc: Oidc, isP
     let session = await store.read(cookies);
     let writes: CookieWrite[] = [];
     if (session !== null) {
-      const renewal = await oidc.renew(session);
+      // Also renew when this process holds no access token, so the render's Server Components have one.
+      const renewal = await oidc.renew(session, Date.now(), session.refreshToken !== null && oidc.heldAccessToken(session) === undefined);
       if (renewal.status === "renewed") {
         session = renewal.session;
         writes = await store.write(session, cookies);

@@ -22,8 +22,9 @@ a second use of a spent one revokes every token of the application for the perso
 2. The access token is held in the process's memory, keyed by the session id, until a minute before it expires;
    at most 5,000 sessions a process, the oldest dropped first; never logged; forgotten at sign-out and when the
    session ends. Without a refresh token it stays in the cookie, as it can't be fetched again.
-3. Renewal keeps ADR-0003's places and cadence. `getAccessToken()` also renews when the process holds no access
-   token, where the cookie can be written; in a Server Component it throws `cookies_read_only` instead. Renewals
+3. Renewal keeps ADR-0003's places and cadence. The proxy and `getAccessToken()` also renew when the process
+   holds no access token, where the cookie can be written, so the proxy's render has one; `getAccessToken()` in a
+   Server Component throws `cookies_read_only` instead. Renewals
    carrying the same refresh token still share one call in a process, its answer reused for 60 seconds. The
    renewed ID token is verified like the sign-in's, after discovery is read, then dropped.
 4. Sign-out uses RP-initiated logout with `client_id`, `post_logout_redirect_uri` and `state`.
@@ -31,9 +32,10 @@ a second use of a spent one revokes every token of the application for the perso
 ## Consequences
 
 - The cookie is about 0.8 KB whatever signs the tokens.
-- A process that holds no access token renews. Two instances doing so for the same session at once present the
-  same refresh token twice, and Qeet ID ends the person's sessions in the application. One instance, or sticky
-  sessions, avoid it; a short reuse interval at Qeet ID (RFC 9700 §4.14.2) would fix it for every client.
-- In a Server Component, an access token is available only when this process already holds one.
+- A process that holds no access token renews, so two instances may present the same refresh token at once. Qeet
+  ID's 30-second reuse grace window (owner decision, 14 December 2026; on where post-quantum tokens are on) gives
+  the second the same new tokens. Without it Qeet ID ends the person's sessions in the application, and one
+  instance or sticky sessions are needed.
+- In a Server Component, an access token is available when this process holds one, which the proxy sees to.
 - Signing out asks the person to confirm at Qeet ID.
 - Upgrading signs everyone out once.

@@ -261,7 +261,8 @@ export async function approveInvoice(invoiceId: string) {
 `getAccessToken()` returns the access token your server holds for the session, in memory, never in the cookie.
 When it has less than a minute left, or this server process holds none (after a restart, or on another
 instance), it renews with the refresh token, stores the rotated refresh token in the cookie and holds the new
-access token. Requests that renew the same session together in one process make one call. It throws an
+access token. The proxy renews in advance when its process holds none, so Server Components have one. Requests
+that renew the same session together in one process make one call. It throws an
 `AccessTokenError`:
 
 | `code` | When | |
@@ -303,10 +304,10 @@ package) before redirecting. Signing out without a session answers `200` too.
 | 🔐 **Encryption** | AES-256-GCM with a key derived from `QEET_ID_SECRET` (HKDF-SHA-256); tampered or foreign cookies are cleared |
 | 🔄 **Rotating the secret** | Set `QEET_ID_SECRET=new,old`. Sessions sealed with `old` keep working and move to `new` at their next renewal; drop `old` after `sessionMaxAgeSeconds` |
 | ⏳ **Lifetime** | Renewed sessions roll on for `sessionMaxAgeSeconds` (7 days) from each renewal. Without a refresh token, the session ends with the access token |
-| 🔁 **Renewal** | A minute before the access token expires, in the proxy, `GET /auth/session` or `getAccessToken()`, and in `getAccessToken()` when this process holds no access token for the session. Never in a Server Component render, where the rotated refresh token couldn't be stored |
+| 🔁 **Renewal** | A minute before the access token expires, in the proxy, `GET /auth/session` or `getAccessToken()`; and in the proxy and `getAccessToken()` when this process holds no access token for the session, so a render's Server Components have one. Never in a Server Component render, where the rotated refresh token couldn't be stored |
 | 🧠 **Access tokens** | Held in each server process's memory, per session, until a minute before they expire; up to 5,000 sessions a process, the oldest dropped first. Never logged, and forgotten at sign-out |
 | ⚡ **Parallel requests** | Requests carrying the same refresh token share one renewal in a process, and its answer for 60 seconds. Qeet ID ends the session if a refresh token is used twice |
-| 🖥️ **Several instances** | Each process holds its own access tokens, so one that holds none renews. Two processes renewing the same session at once present the same refresh token twice, and Qeet ID then ends every session of that person in the application: it has no grace period. Run one instance, or send each session to one instance (sticky sessions) |
+| 🖥️ **Several instances** | Each process holds its own access tokens, so one that holds none renews, and two processes may renew the same session at once. Qeet ID servers with post-quantum tokens on (discovery names `pq_jwks_uri`) give a just-rotated refresh token a 30-second grace window: the second gets the same new tokens, so several instances are safe. Without it, the second use of the refresh token ends every session of that person in the application: run one instance, or send each session to one instance (sticky sessions) |
 | 🚪 **Signed out elsewhere** | Takes effect at the next renewal, within the access token's lifetime (10 minutes by default) |
 | ✍️ **Sign-in cookie** | `__Secure-qeet-id-sign-in.<state>`: the `state`, `nonce` and PKCE verifier, sent only to the callback, for 10 minutes |
 

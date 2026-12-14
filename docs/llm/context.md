@@ -38,7 +38,7 @@ The cookie (version 2, ADR-0005) holds a session id, the user's claims, the orga
 permissions, the refresh token, the access token's expiry and the session's `expiresAt`, sealed with
 AES-256-GCM: no ID token, and the access token only without a refresh token. Access tokens are held in the
 process's memory per session id. It rolls on for `sessionMaxAgeSeconds` from each renewal; without a refresh
-token it ends with the access token. Renewal: a minute before the access token expires, or in
+token it ends with the access token. Renewal: a minute before the access token expires, or in the proxy and
 `getAccessToken()` when the process holds none, only where the cookie is written, one call per refresh token
 per process (answers reused for 60 s); the renewed ID token is verified and must name the same `sub`.
 
@@ -60,7 +60,8 @@ the package's exports and boundaries.
 ## Known constraints
 
 - Concurrent renewals of one session in separate server instances can still trip Qeet ID's reuse detection
-  (ADR-0003), and a process that holds no access token renews (ADR-0005): one instance or sticky sessions.
+  (ADR-0003), and a process that holds no access token renews (ADR-0005). Safe where Qeet ID has its 30 s
+  refresh grace window (with post-quantum tokens on); elsewhere one instance or sticky sessions.
 - Back-channel logout isn't handled: there is no server-side session store.
 
 ## Documentation authority

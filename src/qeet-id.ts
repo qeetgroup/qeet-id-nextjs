@@ -23,8 +23,9 @@ export interface QeetIDNext {
    */
   readonly handlers: RouteHandlers;
   /**
-   * The proxy, for `proxy.ts`: renews sessions ahead of expiry and sends
-   * signed-out visitors of `protect`ed paths to sign in.
+   * The proxy, for `proxy.ts`: renews sessions ahead of expiry, or when this
+   * process holds no access token, and sends signed-out visitors of
+   * `protect`ed paths to sign in.
    */
   proxy(options?: ProxyOptions): QeetIDProxy;
   /**
