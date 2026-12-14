@@ -8,9 +8,16 @@ All notable changes to Qeet ID for Next.js are documented here. The format follo
 
 ### Changed
 
-- **ID tokens are verified against `pq_jwks_uri`** when the discovery document has it: the key set that also holds
-  the ML-DSA keys, so an application whose tokens Qeet ID signs with ML-DSA-65 or ML-DSA-87 (post-quantum) signs
-  people in. ES256 keys are in both sets. ML-DSA needs `@qeet-id/node` with ML-DSA support and Node.js 24.7 or later.
+- **Post-quantum ID tokens.** An application whose tokens Qeet ID signs with ML-DSA-65 or ML-DSA-87 (FIPS 204,
+  RFC 9964) now signs people in. ES256 keys come from `jwks_uri`. ML-DSA keys come from `pq_jwks_uri` when the
+  discovery document has it, only if it is https on `jwks_uri`'s origin. Without it (post-quantum tokens off), only
+  ES256 is accepted, as before. Key URLs come from discovery, never from the token. Each key verifies only its own
+  algorithm, and `none` and HMAC are refused, through `@qeet-id/node`'s `TokenVerifier`.
+- **Keys are kept for at most an hour.** The verifier is rebuilt with each hourly discovery read, so keys held
+  through an outage stop working an hour after they were fetched. Post-quantum tokens turned on since discovery was
+  read make discovery be read again at once, at most every 30 seconds.
+- **ML-DSA needs the Node.js runtime on Node.js 24.7 or later** and an `@qeet-id/node` with ML-DSA. Elsewhere, an
+  ML-DSA sign-in comes back as `invalid_state` and the server's log says why. ES256 is unchanged.
 
 ## [0.2.0] — 2026-11-21
 

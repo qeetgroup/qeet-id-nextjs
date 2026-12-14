@@ -10,6 +10,7 @@ import {
   OAuthError,
   QeetID,
   type TokenResponse,
+  TokenVerificationError,
   TokenVerifier,
   type AccessTokenClaims,
   discover,
@@ -35,6 +36,10 @@ const MAX_PENDING_RENEWALS = 1000;
 const TIMEOUT_MS = 10_000;
 /** The organisation and permission lookups, which the session can do without. */
 const LOOKUP_TIMEOUT_MS = 5_000;
+/** The ML-DSA algorithms (RFC 9964) Qeet ID may sign ID tokens with. */
+const ML_DSA_ALGORITHMS: ReadonlySet<string> = new Set(["ML-DSA-65", "ML-DSA-87"]);
+/** Discovery is read again early, for a post-quantum token, at most this often. */
+const REDISCOVERY_COOLDOWN_MS = 30_000;
 
 /** A sign-in that failed at the callback, with the code the return path carries. Internal. */
 export class SignInFailure extends Error {
@@ -74,7 +79,8 @@ export class Oidc {
   readonly #config: Config;
   readonly #client: QeetID;
   #discovery: { document: Promise<DiscoveryDocument>; fetchedAt: number } | undefined;
-  #verifier: { issuer: string; jwksUrl: string; verifier: TokenVerifier } | undefined;
+  #verifier: { document: DiscoveryDocument; verifier: TokenVerifier } | undefined;
+  #rediscoveredAt = Number.NEGATIVE_INFINITY;
   readonly #renewals = new Map<string, { result: Promise<TokenResponse>; until: number }>();
 
   constructor(config: Config) {
@@ -152,8 +158,9 @@ export class Oidc {
     if (typeof tokens.id_token !== "string") throw new SignInFailure("session_unavailable", "Qeet ID answered without an ID token.");
     let claims: AccessTokenClaims;
     try {
-      claims = await this.#tokenVerifier(document).verify(tokens.id_token);
+      claims = await this.#verifyIdToken(document, tokens.id_token);
     } catch (error) {
+      await reportUnverifiableAlgorithm(tokens.id_token);
       throw new SignInFailure("invalid_state", "The ID token failed verification.", { cause: error });
     }
     if (claims.nonce !== pending.nonce) throw new SignInFailure("invalid_state", "The ID token's nonce is not this sign-in's.");
@@ -225,17 +232,39 @@ export class Oidc {
     return url.toString();
   }
 
+  /** Verifies the ID token, reading discovery again once if post-quantum was turned on since. */
+  async #verifyIdToken(document: DiscoveryDocument, idToken: string): Promise<AccessTokenClaims> {
+    try {
+      return await this.#tokenVerifier(document).verify(idToken);
+    } catch (error) {
+      const offHere =
+        error instanceof TokenVerificationError && error.code === "unsupported_algorithm" && pqJwksUrl(document) === undefined;
+      const fresh = offHere ? await this.#rediscover() : undefined;
+      if (fresh === undefined || fresh.issuer !== document.issuer || pqJwksUrl(fresh) === undefined) throw error;
+      return this.#tokenVerifier(fresh).verify(idToken);
+    }
+  }
+
+  /** Discovery read again at once, at most every 30 s; `undefined` when it can't be. */
+  async #rediscover(now: number = Date.now()): Promise<DiscoveryDocument | undefined> {
+    if (now - this.#rediscoveredAt < REDISCOVERY_COOLDOWN_MS) return undefined;
+    this.#rediscoveredAt = now;
+    this.#discovery = undefined;
+    return this.discovery(now).catch(() => undefined);
+  }
+
+  /** One verifier per discovery document, so no key outlives an hour; key URLs never come from the token. */
   #tokenVerifier(document: DiscoveryDocument): TokenVerifier {
-    // The key set with the ML-DSA keys too, so an application signed with ML-DSA verifies; ES256 keys are in both.
-    const jwksUrl = typeof document.pq_jwks_uri === "string" ? document.pq_jwks_uri : document.jwks_uri;
-    if (this.#verifier?.issuer !== document.issuer || this.#verifier.jwksUrl !== jwksUrl) {
+    if (this.#verifier?.document !== document) {
+      const pq = pqJwksUrl(document);
       const verifier = new TokenVerifier({
         issuer: document.issuer,
         audience: this.#config.clientId,
-        jwksUrl,
+        jwksUrl: document.jwks_uri,
+        ...(pq === undefined ? {} : { postQuantum: true, pqJwksUrl: pq }),
         ...(this.#config.fetch === undefined ? {} : { fetch: this.#config.fetch }),
       });
-      this.#verifier = { issuer: document.issuer, jwksUrl, verifier };
+      this.#verifier = { document, verifier };
     }
     return this.#verifier.verifier;
   }
@@ -321,19 +350,54 @@ function userFrom(claims: Record<string, unknown>): StoredSession["user"] {
   };
 }
 
+/** Discovery's `pq_jwks_uri` if it is https on `jwks_uri`'s origin; otherwise post-quantum is off. */
+function pqJwksUrl(document: DiscoveryDocument): string | undefined {
+  if (typeof document.pq_jwks_uri !== "string") return undefined;
+  try {
+    const url = new URL(document.pq_jwks_uri);
+    return url.protocol === "https:" && url.origin === new URL(document.jwks_uri).origin ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function audienceIncludes(aud: unknown, clientId: string): boolean {
   return aud === clientId || (Array.isArray(aud) && aud.includes(clientId));
 }
 
 /** A JWT's claims, unverified, or `undefined` when it isn't one. Only for a token from the token endpoint. */
 function decodeClaims(token: string): Record<string, unknown> | undefined {
-  const payload = token.split(".")[1];
-  if (payload === undefined || !/^[A-Za-z0-9_-]+$/.test(payload)) return undefined;
+  return decodeSegment(token.split(".")[1]);
+}
+
+/** One base64url JSON object of a JWT, unverified, or `undefined` when it isn't one. */
+function decodeSegment(segment: string | undefined): Record<string, unknown> | undefined {
+  if (segment === undefined || !/^[A-Za-z0-9_-]+$/.test(segment)) return undefined;
   try {
-    const claims: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return typeof claims === "object" && claims !== null && !Array.isArray(claims) ? (claims as Record<string, unknown>) : undefined;
+    const value: unknown = JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** Logs why an ML-DSA ID token was refused where Web Crypto lacks ML-DSA; the header only names it. */
+async function reportUnverifiableAlgorithm(idToken: string): Promise<void> {
+  const alg = decodeSegment(idToken.split(".")[0])?.alg;
+  if (typeof alg !== "string" || !ML_DSA_ALGORITHMS.has(alg) || (await runtimeSupports(alg))) return;
+  console.error(
+    `[@qeet-id/nextjs] A sign-in was refused: its ID token is signed with ${alg}, which this runtime can't verify. ` +
+      "ML-DSA needs the Node.js runtime on Node.js 24.7 or later.",
+  );
+}
+
+/** Whether this runtime's Web Crypto has the algorithm. */
+async function runtimeSupports(alg: string): Promise<boolean> {
+  try {
+    await crypto.subtle.generateKey({ name: alg }, false, ["sign", "verify"]);
+    return true;
+  } catch {
+    return false;
   }
 }
 

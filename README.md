@@ -70,7 +70,7 @@ sequenceDiagram
 |:--|:--|
 | ⚙️ **Next.js** | 16, with the App Router, on the Node.js runtime (the default) |
 | ⚛️ **React** | 19 |
-| 🟢 **Node.js** | 22.12 or later, as `@qeet-id/node` needs |
+| 🟢 **Node.js** | 22.12 or later, as `@qeet-id/node` needs; 24.7 or later if the application's tokens are [signed with ML-DSA](#-post-quantum-id-tokens) |
 | 🔐 **A Qeet ID application** | A confidential web application (the default type), allowed the `authorization_code` and `refresh_token` grants (the defaults) |
 
 ## 📥 Install
@@ -328,10 +328,35 @@ Qeet ID's own OAuth code (`access_denied`, `invalid_scope`, …), `invalid_state
 | | |
 |:--|:--|
 | 🕵️ **Tokens** | Server-only; never in the session JSON, logs or errors |
-| 🧾 **Sign-in** | PKCE S256, `state` and `nonce` per sign-in; the callback's issuer (RFC 9207), the ID token's signature, issuer, audience, expiry and nonce |
+| 🧾 **Sign-in** | PKCE S256, `state` and `nonce` per sign-in; the callback's issuer (RFC 9207), the ID token's signature (ES256, ML-DSA-65 or ML-DSA-87), issuer, audience, expiry and nonce |
 | 🛑 **CSRF** | Every POST needs `X-Qeet-ID-Request: 1`, which no other site can send without a CORS preflight these routes never answer; `Sec-Fetch-Site: cross-site` is refused; no state changes on GET |
 | ↪️ **Redirects** | Same-origin paths only, through `safeReturnTo`; built on `QEET_ID_APP_URL`, never the request's `Host` |
 | 🗄️ **Caching** | `Cache-Control: no-store` on every session route; `private, no-store` when the proxy sets a cookie |
+
+## 🧬 Post-quantum ID tokens
+
+A Qeet ID application can have its tokens signed with ML-DSA-65 or ML-DSA-87 (FIPS 204, RFC 9964) instead of ES256.
+Sign-in verifies them with nothing to configure:
+
+| | |
+|:--|:--|
+| 🔑 **Keys** | From Qeet ID's discovery document, never from the token. ES256 keys come from `jwks_uri`. ML-DSA keys come from `pq_jwks_uri`, which Qeet ID names only where post-quantum tokens are on, and which must be https on `jwks_uri`'s origin. Without it, only ES256 is accepted |
+| 🧮 **Algorithms** | ES256, ML-DSA-65 and ML-DSA-87. Each key verifies only its own algorithm; `none` and HMAC are refused |
+| ⏱️ **Caching** | The discovery document for an hour. The keys for their key set's `max-age`, held between 30 seconds and an hour (5 minutes without one). Keys held through an outage stop working an hour after they were fetched. A key not yet known makes it read the keys once more, at most every 30 seconds, before the token is refused |
+| 🔁 **Switching** | Post-quantum tokens turned on after discovery was read are picked up at the first ML-DSA sign-in; turned off, ES256 sign-ins go on without an error |
+
+| Runtime | ES256 | ML-DSA |
+|:--|:--|:--|
+| Node.js runtime, Node.js 24.7 or later | ✅ | ✅ Node.js prints an `ExperimentalWarning` the first time |
+| Node.js runtime, Node.js 22.12 to 24.6 | ✅ | Refused |
+| Edge runtime | Not supported by this package | Refused |
+
+Where ML-DSA can't be verified, the sign-in comes back as `invalid_state` and the server's log says why.
+
+ML-DSA tokens are large, and the session cookie holds the access and ID tokens. Expect a `Cookie` header of about
+14 KB with ML-DSA-65 and 19 KB with ML-DSA-87, against 2.6 KB with ES256. Node.js refuses request headers over 16 KB
+by default (`431`), so an ML-DSA-87 application needs `NODE_OPTIONS=--max-http-header-size=32768`, and any proxy in
+front must allow as much.
 
 ## 🚨 Errors
 
