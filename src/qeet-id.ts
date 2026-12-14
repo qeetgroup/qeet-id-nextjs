@@ -39,9 +39,10 @@ export interface QeetIDNext {
    */
   requireSession(options?: RequireSessionOptions): Promise<Session>;
   /**
-   * An access token for calling your APIs as the signed-in person, renewed
-   * when it has less than a minute left (where the cookie can be written).
-   * Throws an `AccessTokenError`. Never send it to the browser.
+   * An access token for calling your APIs as the signed-in person, held in
+   * this process's memory and renewed when it has less than a minute left or
+   * the process holds none (where the cookie can be written). Throws an
+   * `AccessTokenError`. Never send it to the browser.
    */
   getAccessToken(): Promise<string>;
 }

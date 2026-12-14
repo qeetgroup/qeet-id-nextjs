@@ -17,8 +17,9 @@
 </div>
 
 > [!IMPORTANT]
-> The access, refresh and ID tokens never reach the browser. They live in an encrypted, HttpOnly cookie that
-> only your server can read; the browser learns who is signed in, and nothing more.
+> The access, refresh and ID tokens never reach the browser. The ID token is checked at sign-in and dropped;
+> the refresh token lives in an encrypted, HttpOnly cookie that only your server can read, and the access
+> token in your server's memory. The browser learns who is signed in, and nothing more.
 
 ## 🧭 What it's for
 
@@ -257,14 +258,18 @@ export async function approveInvoice(invoiceId: string) {
 }
 ```
 
-`getAccessToken()` renews the token when it has less than a minute left. It throws an `AccessTokenError`:
+`getAccessToken()` returns the access token your server holds for the session, in memory, never in the cookie.
+When it has less than a minute left, or this server process holds none (after a restart, or on another
+instance), it renews with the refresh token, stores the rotated refresh token in the cookie and holds the new
+access token. Requests that renew the same session together in one process make one call. It throws an
+`AccessTokenError`:
 
 | `code` | When | |
 |:--|:--|:--|
 | `not_signed_in` | nobody is signed in | sign in |
 | `session_ended` | Qeet ID refused the renewal: signed out elsewhere, revoked, or suspended | sign in again |
-| `cookies_read_only` | the token expired in a Server Component, where Next.js can't store a renewed one | let the proxy renew, or call it from a Server Action or Route Handler |
-| `session_unavailable` | the token expired and Qeet ID couldn't be reached | try again shortly |
+| `cookies_read_only` | a renewal is needed in a Server Component, where Next.js can't store the rotated refresh token: the token expired, or this process holds none | let the proxy renew, or call it from a Server Action or Route Handler |
+| `session_unavailable` | no token is at hand and Qeet ID couldn't be reached | try again shortly |
 
 Never send the access token to the browser.
 
@@ -281,8 +286,9 @@ permission keys there, looked up at sign-in and at each renewal.
 `<SignOutButton>` and `<UserButton>`'s menu (or `useQeetID().signOut()`) call `POST /auth/sign-out`, which:
 
 1. revokes the refresh token at Qeet ID, and clears the session cookie;
-2. answers `{ "redirectTo": … }`: Qeet ID's sign-out address with `id_token_hint`, so Qeet ID ends its own
-   session without asking;
+2. answers `{ "redirectTo": … }`: Qeet ID's sign-out address (RP-initiated logout) with `client_id` and
+   `post_logout_redirect_uri`. The session keeps no ID token, so there is no `id_token_hint`, and Qeet ID asks
+   the person to confirm before it ends its own session (it takes no `logout_hint`);
 3. Qeet ID then sends the browser to `QEET_ID_POST_LOGOUT_REDIRECT_URI`.
 
 A `returnTo` given to sign-out travels in the `state` query parameter of that last redirect. To honour it,
@@ -293,12 +299,14 @@ package) before redirecting. Signing out without a session answers `200` too.
 
 | | |
 |:--|:--|
-| 🍪 **Session cookie** | `__Host-Http-qeet-id-session` (`qeet-id-session` on plain-http localhost): `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, no `Domain`. About 2.5 KB; split into `.0`, `.1`, … only past 3800 characters |
+| 🍪 **Session cookie** | `__Host-Http-qeet-id-session` (`qeet-id-session` on plain-http localhost): `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, no `Domain`. It holds the person's claims and the refresh token, never the ID token, and the access token only when there is no refresh token. About 0.8 KB whatever signs the tokens; split into `.0`, `.1`, … only past 3800 characters |
 | 🔐 **Encryption** | AES-256-GCM with a key derived from `QEET_ID_SECRET` (HKDF-SHA-256); tampered or foreign cookies are cleared |
 | 🔄 **Rotating the secret** | Set `QEET_ID_SECRET=new,old`. Sessions sealed with `old` keep working and move to `new` at their next renewal; drop `old` after `sessionMaxAgeSeconds` |
 | ⏳ **Lifetime** | Renewed sessions roll on for `sessionMaxAgeSeconds` (7 days) from each renewal. Without a refresh token, the session ends with the access token |
-| 🔁 **Renewal** | A minute before the access token expires, in the proxy, `GET /auth/session` or `getAccessToken()`. Never in a Server Component render, where the rotated refresh token couldn't be stored |
-| ⚡ **Parallel requests** | Requests carrying the same refresh token share one renewal in a process, and its answer for 30 seconds. Qeet ID ends the session if a refresh token is used twice |
+| 🔁 **Renewal** | A minute before the access token expires, in the proxy, `GET /auth/session` or `getAccessToken()`, and in `getAccessToken()` when this process holds no access token for the session. Never in a Server Component render, where the rotated refresh token couldn't be stored |
+| 🧠 **Access tokens** | Held in each server process's memory, per session, until a minute before they expire; up to 5,000 sessions a process, the oldest dropped first. Never logged, and forgotten at sign-out |
+| ⚡ **Parallel requests** | Requests carrying the same refresh token share one renewal in a process, and its answer for 60 seconds. Qeet ID ends the session if a refresh token is used twice |
+| 🖥️ **Several instances** | Each process holds its own access tokens, so one that holds none renews. Two processes renewing the same session at once present the same refresh token twice, and Qeet ID then ends every session of that person in the application: it has no grace period. Run one instance, or send each session to one instance (sticky sessions) |
 | 🚪 **Signed out elsewhere** | Takes effect at the next renewal, within the access token's lifetime (10 minutes by default) |
 | ✍️ **Sign-in cookie** | `__Secure-qeet-id-sign-in.<state>`: the `state`, `nonce` and PKCE verifier, sent only to the callback, for 10 minutes |
 
@@ -327,7 +335,7 @@ Qeet ID's own OAuth code (`access_denied`, `invalid_scope`, …), `invalid_state
 
 | | |
 |:--|:--|
-| 🕵️ **Tokens** | Server-only; never in the session JSON, logs or errors |
+| 🕵️ **Tokens** | Server-only; never in the session JSON, logs or errors. The cookie carries only the refresh token (or, without one, the access token) |
 | 🧾 **Sign-in** | PKCE S256, `state` and `nonce` per sign-in; the callback's issuer (RFC 9207), the ID token's signature (ES256, ML-DSA-65 or ML-DSA-87), issuer, audience, expiry and nonce |
 | 🛑 **CSRF** | Every POST needs `X-Qeet-ID-Request: 1`, which no other site can send without a CORS preflight these routes never answer; `Sec-Fetch-Site: cross-site` is refused; no state changes on GET |
 | ↪️ **Redirects** | Same-origin paths only, through `safeReturnTo`; built on `QEET_ID_APP_URL`, never the request's `Host` |
@@ -353,10 +361,9 @@ Sign-in verifies them with nothing to configure:
 
 Where ML-DSA can't be verified, the sign-in comes back as `invalid_state` and the server's log says why.
 
-ML-DSA tokens are large, and the session cookie holds the access and ID tokens. Expect a `Cookie` header of about
-14 KB with ML-DSA-65 and 19 KB with ML-DSA-87, against 2.6 KB with ES256. Node.js refuses request headers over 16 KB
-by default (`431`), so an ML-DSA-87 application needs `NODE_OPTIONS=--max-http-header-size=32768`, and any proxy in
-front must allow as much.
+ML-DSA tokens are large: an access token is about 5 KB with ML-DSA-65 and 6.7 KB with ML-DSA-87. The session cookie
+holds neither it nor the ID token, so it stays about 0.8 KB with any algorithm. Your APIs, and any proxy in front of
+them, must accept an `Authorization` header that size.
 
 ## 🚨 Errors
 

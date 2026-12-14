@@ -52,6 +52,7 @@ export function createProxy(config: Config, store: SessionStore, oidc: Oidc, isP
         session = renewal.session;
         writes = await store.write(session, cookies);
       } else if (renewal.status === "ended") {
+        oidc.forget(session);
         session = null;
         writes = await store.write(null, cookies);
       }

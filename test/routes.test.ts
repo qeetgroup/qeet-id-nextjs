@@ -277,10 +277,12 @@ describe("POST /auth/sign-out", () => {
     const { redirectTo } = await json(response);
     const url = new URL(redirectTo);
     expect(`${url.origin}${url.pathname}`).toBe(`${BASE_URL}/v1/oauth/logout`);
-    expect(url.searchParams.get("id_token_hint")).toMatch(/^eyJ/);
-    expect(url.searchParams.get("client_id")).toBe(CLIENT_ID);
-    expect(url.searchParams.get("post_logout_redirect_uri")).toBe(`${APP_URL}/`);
-    expect(url.searchParams.get("state")).toBe("/goodbye");
+    // RP-initiated logout without the ID token, which the session no longer keeps: Qeet ID asks the person.
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      client_id: CLIENT_ID,
+      post_logout_redirect_uri: `${APP_URL}/`,
+      state: "/goodbye",
+    });
     const [revoke] = qeet.callsTo("POST /oauth/revoke");
     expect(revoke?.form?.get("token")).toBe(qeet.refreshTokens[0]);
     expect(revoke?.form?.get("token_type_hint")).toBe("refresh_token");

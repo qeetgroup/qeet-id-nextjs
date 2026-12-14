@@ -25,12 +25,12 @@ export const RENEWAL_MARGIN_MS = 60_000;
 /** How long the discovery document is reused: 1 hour. */
 const DISCOVERY_TTL_MS = 60 * 60 * 1000;
 /**
- * How long a renewal's answer is reused for the same refresh token: 30 s.
+ * How long a renewal's answer is reused for the same refresh token: 60 s.
  * Qeet ID rotates refresh tokens and treats a second use of one as theft,
  * ending every grant of the application for that person. Requests that
  * arrive together with the same cookie share one renewal instead.
  */
-const RENEWAL_REUSE_MS = 30_000;
+const RENEWAL_REUSE_MS = 60_000;
 const MAX_PENDING_RENEWALS = 1000;
 /** Calls to Qeet ID made while a person waits. */
 const TIMEOUT_MS = 10_000;
@@ -41,6 +41,8 @@ const ML_DSA_ALGORITHMS: ReadonlySet<string> = new Set(["ML-DSA-65", "ML-DSA-87"
 /** Discovery is read again early, for a post-quantum token, at most this often. */
 const REDISCOVERY_COOLDOWN_MS = 30_000;
 const FOREIGN_PQ_JWKS_URI = "Qeet ID's discovery document names a pq_jwks_uri that isn't an https URL on jwks_uri's origin.";
+/** The most sessions whose access token one process holds; past it the oldest go. */
+const MAX_HELD_ACCESS_TOKENS = 5000;
 
 /** A sign-in that failed at the callback, with the code the return path carries. Internal. */
 export class SignInFailure extends Error {
@@ -56,8 +58,8 @@ export class SignInFailure extends Error {
 export type Renewal =
   /** Nothing to do: the access token has time left. */
   | { status: "current"; session: StoredSession }
-  /** Renewed: write the new session. */
-  | { status: "renewed"; session: StoredSession }
+  /** Renewed: write the new session. `accessToken` is now held for it. */
+  | { status: "renewed"; session: StoredSession; accessToken: string }
   /** The session has ended: expired, or Qeet ID refused to renew it. Delete it. */
   | { status: "ended" }
   /** Qeet ID couldn't be reached. `usable`: the access token hasn't expired yet. */
@@ -67,6 +69,12 @@ export type Renewal =
 export interface SignInStart {
   url: string;
   pending: PendingSignIn;
+}
+
+/** An access token and when it expires (ms since the epoch). */
+export interface HeldAccessToken {
+  token: string;
+  expiresAt: number;
 }
 
 interface OrganizationDetails {
@@ -83,6 +91,8 @@ export class Oidc {
   #verifier: { document: DiscoveryDocument; verifier: TokenVerifier } | undefined;
   #rediscoveredAt = Number.NEGATIVE_INFINITY;
   readonly #renewals = new Map<string, { result: Promise<TokenResponse>; until: number }>();
+  /** Access tokens by session id, in this process only; never logged. */
+  readonly #accessTokens = new Map<string, HeldAccessToken>();
 
   constructor(config: Config) {
     this.#config = config;
@@ -177,29 +187,62 @@ export class Oidc {
   }
 
   /**
-   * Renews the access token when it has less than a minute left, with the
-   * refresh token. Requests carrying the same refresh token share one renewal
-   * in this process. Never throws.
+   * Renews the access token when it has less than a minute left, or at once
+   * with `force`, with the refresh token. Requests carrying the same refresh
+   * token share one renewal in this process. Never throws.
    */
-  async renew(session: StoredSession, now: number = Date.now()): Promise<Renewal> {
+  async renew(session: StoredSession, now: number = Date.now(), force = false): Promise<Renewal> {
     if (session.expiresAt <= now) return { status: "ended" };
-    if (session.accessTokenExpiresAt - now > RENEWAL_MARGIN_MS) return { status: "current", session };
+    if (!force && session.accessTokenExpiresAt - now > RENEWAL_MARGIN_MS) return { status: "current", session };
     if (session.refreshToken === null) return session.accessTokenExpiresAt > now ? { status: "current", session } : { status: "ended" };
+    const unavailable: Renewal = { status: "unavailable", session, usable: session.accessTokenExpiresAt > now };
+    // Discovery first, so an outage never spends the refresh token.
+    let document: DiscoveryDocument;
+    try {
+      document = await this.discovery();
+      pqJwksUrl(document);
+    } catch {
+      return unavailable;
+    }
     let tokens: TokenResponse;
     try {
       tokens = await this.#refresh(session.refreshToken, now);
     } catch (error) {
-      if (refused(error)) return { status: "ended" };
-      return { status: "unavailable", session, usable: session.accessTokenExpiresAt > now };
+      return refused(error) ? { status: "ended" } : unavailable;
     }
-    // The ID token came straight from the token endpoint over TLS, so its
-    // claims are read without fetching keys (OpenID Connect Core §3.1.3.7, 6).
-    // It must still name the same person (§12.2).
-    const claims = tokens.id_token === undefined ? undefined : decodeClaims(tokens.id_token);
-    if (claims !== undefined && (claims.sub !== session.user.id || !audienceIncludes(claims.aud, this.#config.clientId))) {
-      return { status: "ended" };
+    // The renewed ID token is verified like the sign-in's, and must name the same person (OIDC Core §12.2).
+    let claims: AccessTokenClaims | undefined;
+    if (tokens.id_token !== undefined) {
+      try {
+        claims = await this.#verifyIdToken(document, tokens.id_token);
+      } catch (error) {
+        return error instanceof TokenVerificationError && error.code === "jwks_unavailable" ? unavailable : { status: "ended" };
+      }
+      if (claims.sub !== session.user.id) return { status: "ended" };
     }
-    return { status: "renewed", session: await this.#session(tokens, claims, session, Date.now()) };
+    return { status: "renewed", session: await this.#session(tokens, claims, session, Date.now()), accessToken: tokens.access_token };
+  }
+
+  /** The session's access token: from the cookie without a refresh token, else from this process's memory. */
+  heldAccessToken(session: StoredSession, now: number = Date.now()): HeldAccessToken | undefined {
+    if (session.accessToken !== null) return { token: session.accessToken, expiresAt: session.accessTokenExpiresAt };
+    const held = this.#accessTokens.get(session.id);
+    if (held !== undefined && held.expiresAt <= now) this.#accessTokens.delete(session.id);
+    return held !== undefined && held.expiresAt > now ? held : undefined;
+  }
+
+  /** Forgets the access token held for a session that has ended. */
+  forget(session: StoredSession): void {
+    this.#accessTokens.delete(session.id);
+  }
+
+  #hold(sessionId: string, held: HeldAccessToken, now: number): void {
+    this.#accessTokens.delete(sessionId);
+    if (this.#accessTokens.size >= MAX_HELD_ACCESS_TOKENS) {
+      for (const [id, entry] of this.#accessTokens) if (entry.expiresAt <= now) this.#accessTokens.delete(id);
+    }
+    while (this.#accessTokens.size >= MAX_HELD_ACCESS_TOKENS) this.#accessTokens.delete(this.#accessTokens.keys().next().value as string);
+    this.#accessTokens.set(sessionId, held);
   }
 
   /** Revokes a refresh token and its grant (RFC 7009). Best effort: a failure leaves it to expire. */
@@ -218,12 +261,12 @@ export class Oidc {
 
   /**
    * Where the browser goes to sign out of Qeet ID too: its end-session
-   * endpoint with `id_token_hint`, so it doesn't ask, and the registered
-   * post-logout address. `returnTo` rides in `state`. Without an ID token
-   * there is no Qeet ID session to end here: the answer is `returnTo`.
+   * endpoint (RP-initiated logout) with `client_id` and the registered
+   * post-logout address, `returnTo` riding in `state`. With no ID token to
+   * send, Qeet ID asks the person to confirm. Without a session, `returnTo`.
    */
-  async signOutUrl(idToken: string | null, returnTo: string | undefined): Promise<string> {
-    if (idToken === null) return returnTo ?? "/";
+  async signOutUrl(signedIn: boolean, returnTo: string | undefined): Promise<string> {
+    if (!signedIn) return returnTo ?? "/";
     let endpoint = `${this.#config.baseUrl}/v1/oauth/logout`;
     try {
       endpoint = (await this.discovery()).end_session_endpoint ?? endpoint;
@@ -231,7 +274,6 @@ export class Oidc {
       // Discovery is down; the endpoint's address is fixed anyway.
     }
     const url = new URL(endpoint);
-    url.searchParams.set("id_token_hint", idToken);
     url.searchParams.set("client_id", this.#config.clientId);
     url.searchParams.set("post_logout_redirect_uri", this.#config.postLogoutRedirectUri);
     if (returnTo !== undefined) url.searchParams.set("state", returnTo);
@@ -307,16 +349,19 @@ export class Oidc {
     const refreshToken = typeof tokens.refresh_token === "string" ? tokens.refresh_token : null;
     const known = previous?.organization?.id === organizationId ? previous : null;
     const details = organizationId === null ? null : await this.#details(organizationId, user.id);
+    const id = previous?.id ?? randomToken();
+    // Held here while a refresh token can fetch it again; otherwise the cookie keeps it.
+    if (refreshToken !== null) this.#hold(id, { token: tokens.access_token, expiresAt: accessTokenExpiresAt }, now);
     return {
-      v: 1,
+      v: 2,
+      id,
       user,
       organization: organizationId === null ? null : { id: organizationId, name: details?.name ?? known?.organization?.name ?? null },
       roles: details?.roles ?? known?.roles ?? [],
       permissions: details?.permissions ?? known?.permissions ?? [],
-      accessToken: tokens.access_token,
-      accessTokenExpiresAt,
       refreshToken,
-      idToken: tokens.id_token ?? previous?.idToken ?? null,
+      accessToken: refreshToken === null ? tokens.access_token : null,
+      accessTokenExpiresAt,
       expiresAt: refreshToken === null ? accessTokenExpiresAt : now + this.#config.sessionMaxAgeSeconds * 1000,
     };
   }
@@ -372,15 +417,6 @@ function isHttpsOnOrigin(url: string, sibling: string): boolean {
   } catch {
     return false;
   }
-}
-
-function audienceIncludes(aud: unknown, clientId: string): boolean {
-  return aud === clientId || (Array.isArray(aud) && aud.includes(clientId));
-}
-
-/** A JWT's claims, unverified, or `undefined` when it isn't one. Only for a token from the token endpoint. */
-function decodeClaims(token: string): Record<string, unknown> | undefined {
-  return decodeSegment(token.split(".")[1]);
 }
 
 /** One base64url JSON object of a JWT, unverified, or `undefined` when it isn't one. */

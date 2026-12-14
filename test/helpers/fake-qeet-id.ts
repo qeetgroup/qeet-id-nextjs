@@ -84,6 +84,8 @@ export interface FakeQeetID {
   keySetCacheControl: string | null;
   /** Signs the ID tokens the token endpoint issues: `sign` unless a test replaces it. */
   signIdToken(claims: Record<string, unknown>): Promise<string>;
+  /** Signs the access tokens the token endpoint issues: `sign` unless a test replaces it. */
+  signAccessToken(claims: Record<string, unknown>): Promise<string>;
   /** Replaces one route's answer; return undefined to fall through to the default. */
   override(route: string, answer: (call: RecordedCall) => Response | undefined | Promise<Response | undefined>): void;
   /** How long access tokens live, in seconds. */
@@ -116,7 +118,7 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
       if (user[key] !== undefined) idClaims[key] = user[key];
     }
     const body: Record<string, unknown> = {
-      access_token: await issuerKey.sign({
+      access_token: await fake.signAccessToken({
         iss: ISSUER,
         sub: user.sub,
         aud: "qeet-id",
@@ -248,6 +250,7 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
     },
     sign: (claims) => issuerKey.sign(claims),
     signIdToken: (claims) => issuerKey.sign(claims),
+    signAccessToken: (claims) => issuerKey.sign(claims),
     createKey,
     publish(key) {
       published.set(key.kid, key);

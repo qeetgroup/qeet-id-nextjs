@@ -116,6 +116,24 @@ describe("renewal at GET /auth/session", () => {
     expect((await session(jar)).body).toEqual({ session: null });
   });
 
+  it("verifies the renewed ID token's signature, and ends the session when it's forged", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const other = await fakeQeetID();
+    qeet.signIdToken = other.sign; // right claims, same kid, another key
+    vi.setSystemTime(START + 590_000);
+    expect((await session(jar)).body).toEqual({ session: null });
+  });
+
+  it("keeps the session without spending the refresh token when discovery can't be read", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    qeet.override("GET /.well-known/openid-configuration", () => new Response("down", { status: 503 }));
+    vi.setSystemTime(START + 590_000);
+    const restarted = testQeetID(qeet);
+    const body = (await (await restarted.handlers.GET(get("/auth/session", jar))).json()) as { session: unknown };
+    expect(body.session).not.toBeNull();
+    expect(refreshes()).toHaveLength(0);
+  });
+
   it("ends a session without a refresh token when its access token expires", async () => {
     qeet.issueRefreshTokens = false;
     const { jar } = await signIn(qeetId, qeet);
