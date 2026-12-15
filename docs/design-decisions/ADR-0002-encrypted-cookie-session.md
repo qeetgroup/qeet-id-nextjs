@@ -1,6 +1,6 @@
 # ADR-0002: A stateless session, encrypted with AES-256-GCM in the cookie
 
-**Status:** Accepted
+**Status:** Accepted; what the cookie holds is amended by ADR-0005 (no ID or access token)
 
 ## Context
 

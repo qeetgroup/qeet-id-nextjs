@@ -14,21 +14,20 @@ import { Sealer } from "./crypto.js";
 /** How long a sign-in may take, from the redirect to Qeet ID to the callback: 10 minutes. */
 export const SIGN_IN_MAX_AGE_SECONDS = 600;
 
-/**
- * What the session cookie holds, encrypted. Times are milliseconds since the
- * epoch. Never sent to the browser as is: `toSession` is what it sees.
- */
+/** The session cookie, encrypted (times in ms): no ID token, and an access token only without a refresh token. */
 export interface StoredSession {
-  v: 1;
+  v: 2;
+  /** Random: names the session in this server's access token cache. */
+  id: string;
   user: SessionUser;
   organization: { id: string; name: string | null } | null;
   roles: string[];
   permissions: string[];
-  accessToken: string;
-  accessTokenExpiresAt: number;
   refreshToken: string | null;
-  /** Kept for the sign-out's `id_token_hint`, so Qeet ID ends its own session without asking. */
-  idToken: string | null;
+  /** Only without a refresh token, as it can't be fetched again. */
+  accessToken: string | null;
+  /** When the latest access token expires: the session renews a minute before. */
+  accessTokenExpiresAt: number;
   /** When the session ends unless it is renewed first. */
   expiresAt: number;
 }
@@ -126,11 +125,12 @@ function isStoredSession(value: unknown): value is StoredSession {
   if (typeof value !== "object" || value === null) return false;
   const session = value as Partial<StoredSession>;
   return (
-    session.v === 1 &&
+    session.v === 2 &&
+    typeof session.id === "string" &&
     typeof session.user === "object" &&
     session.user !== null &&
     typeof session.user.id === "string" &&
-    typeof session.accessToken === "string" &&
+    (typeof session.refreshToken === "string" || (session.refreshToken === null && typeof session.accessToken === "string")) &&
     typeof session.accessTokenExpiresAt === "number" &&
     typeof session.expiresAt === "number" &&
     Array.isArray(session.roles) &&

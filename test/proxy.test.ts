@@ -21,6 +21,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const refreshes = () => qeet.callsTo("POST /v1/oauth/token").filter((call) => call.form?.get("grant_type") === "refresh_token");
+
 function request(path: string, jar?: CookieJar, init: { method?: string; headers?: Record<string, string> } = {}): NextRequest {
   return new NextRequest(new URL(path, APP_URL), {
     method: init.method ?? "GET",
@@ -94,6 +96,22 @@ describe("qeetId.proxy()", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     const renewed = jar.copy().take(response);
     expect(forwarded(response, "cookie")).toContain(`${SESSION_COOKIE}=${renewed.cookies.get(SESSION_COOKIE)?.value}`);
+  });
+
+  it("renews in a process that holds no access token, after a restart, and hands the new cookie to the render", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const response = await testQeetID(qeet).proxy()(request("/invoices", jar));
+    expect(refreshes()).toHaveLength(1);
+    const renewed = jar.copy().take(response);
+    expect(renewed.cookies.get(SESSION_COOKIE)?.value).not.toBe(jar.cookies.get(SESSION_COOKIE)?.value);
+    expect(forwarded(response, "cookie")).toContain(`${SESSION_COOKIE}=${renewed.cookies.get(SESSION_COOKIE)?.value}`);
+  });
+
+  it("renews once for requests that reach such a process together", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const proxy = testQeetID(qeet).proxy();
+    await Promise.all([proxy(request("/invoices", jar)), proxy(request("/reports", jar)), proxy(request("/", jar))]);
+    expect(refreshes()).toHaveLength(1);
   });
 
   it("clears an ended session and then treats the visitor as signed out", async () => {

@@ -6,6 +6,44 @@ All notable changes to Qeet ID for Next.js are documented here. The format follo
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: the session cookie keeps the person's claims and the refresh token only.** The ID token is checked
+  at sign-in and dropped. The access token is held in the server's memory, per session, and stays in the cookie
+  only when there is no refresh token. The cookie is about 0.8 KB whatever signs the tokens; an ML-DSA-87 session
+  was 19 KB, over Node.js's 16 KB header limit. The cookie's format is now version 2: a session from an earlier
+  release is treated as signed out and cleared, so everyone signs in again once.
+- **Breaking: `getAccessToken()` renews when this server process holds no access token for the session** (after a
+  restart, or on another instance), as well as when the token has less than a minute left. It stores the rotated
+  refresh token in the cookie, and requests renewing together in one process make one call. In a Server
+  Component, which can't store the rotated refresh token, it now throws `cookies_read_only` whenever the process
+  holds no token, not only once the token has expired. Call it from a Server Action or Route Handler, or let the
+  proxy renew.
+- **Breaking: sign-out sends no `id_token_hint`.** Qeet ID's sign-out address gets `client_id`,
+  `post_logout_redirect_uri` and `state`, and Qeet ID asks the person to confirm before it ends its own session.
+- **A renewal verifies the new ID token's signature**, as sign-in does, and reads discovery before it spends the
+  refresh token, so an outage keeps the session. It used to read the claims without checking the signature.
+  Renewals sharing a refresh token reuse one answer for 60 seconds (was 30).
+- **The proxy renews in advance when its process holds no access token** for the session (after a restart, or
+  on another instance), so the render's Server Components have one. Requests reaching it together make one call.
+- **Several server instances:** a process that holds no access token renews, so two instances may renew the same
+  session at once. Qeet ID servers with post-quantum tokens on (discovery names `pq_jwks_uri`) give a just-rotated
+  refresh token a 30-second grace window: presented again within 30 seconds, before its replacement is used, it
+  gets the same new tokens, so instances renewing together are safe. Outside that window, or without it, Qeet ID
+  sees the refresh token used twice and ends the person's sessions in the application: run one instance, or send
+  each session to one instance (sticky sessions).
+- **Post-quantum ID tokens.** An application whose tokens Qeet ID signs with ML-DSA-65 or ML-DSA-87 (FIPS 204,
+  RFC 9964) now signs people in. ES256 keys come from `jwks_uri`. ML-DSA keys come from `pq_jwks_uri` when the
+  discovery document has it. Without it (post-quantum tokens off), only ES256 is accepted, as before. A `pq_jwks_uri`
+  that isn't https on `jwks_uri`'s origin fails closed: the sign-in is `session_unavailable` and the server's log
+  says why. Key URLs come from discovery, never from the token. Each key verifies only its own
+  algorithm, and `none` and HMAC are refused, through `@qeet-id/node`'s `TokenVerifier`.
+- **Keys are kept for at most an hour.** The verifier is rebuilt with each hourly discovery read, so keys held
+  through an outage stop working an hour after they were fetched. Post-quantum tokens turned on since discovery was
+  read make discovery be read again at once, at most every 30 seconds.
+- **ML-DSA needs the Node.js runtime on Node.js 24.7 or later** and an `@qeet-id/node` with ML-DSA. Elsewhere, an
+  ML-DSA sign-in comes back as `invalid_state` and the server's log says why. ES256 is unchanged.
+
 ## [0.2.0] — 2026-11-21
 
 Follows the Qeet ID API's rename of tenant to organization and its single token endpoint, through

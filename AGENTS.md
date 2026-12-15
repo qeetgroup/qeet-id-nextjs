@@ -30,12 +30,12 @@ It implements two contracts it does not own:
 | [docs/llm/workflows.md](docs/llm/workflows.md) | Common changes; releasing |
 | [docs/engineering-practices.md](docs/engineering-practices.md) | The practices followed, with sources |
 
-Decisions: `docs/design-decisions/` (ADR-0001 to ADR-0004), all binding.
+Decisions: `docs/design-decisions/` (ADR-0001 to ADR-0005), all binding.
 
 ## Rules
 
-1. **Tokens never reach the browser**: not in the session JSON, an error, a log or a redirect URL (the ID
-   token in the end-session address is the one exception the protocol needs).
+1. **Tokens never reach the browser**: not in the session JSON, an error, a log or a redirect URL. The cookie
+   holds the refresh token only (ADR-0005); access tokens stay in server memory.
 2. **Renew only where the cookie can be written** (ADR-0003): the proxy, `GET {base}/session`, and
    `getAccessToken()` when Next.js lets it set cookies. Never in `getSession()` or a Server Component render.
    Qeet ID ends the grant when a refresh token is used twice.

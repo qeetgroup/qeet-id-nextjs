@@ -55,29 +55,31 @@ export function createServerHelpers(config: Config, store: SessionStore, oidc: O
     const stored = await store.read(existing);
     if (stored === null) throw new AccessTokenError("not_signed_in", "Nobody is signed in.");
     const now = Date.now();
-    if (stored.accessTokenExpiresAt - now > RENEWAL_MARGIN_MS || stored.refreshToken === null) return stored.accessToken;
+    const held = oidc.heldAccessToken(stored, now);
+    if (held !== undefined && (held.expiresAt - now > RENEWAL_MARGIN_MS || stored.refreshToken === null)) return held.token;
+    if (stored.refreshToken === null) throw new AccessTokenError("session_ended", "The session has ended: sign in again.");
     // Renewing rotates the refresh token, so it happens only where the new one
     // can be stored: a second use of the old one would end the session.
     if (!writable(jar, store, stored, existing, now)) {
-      if (stored.accessTokenExpiresAt > now) return stored.accessToken;
+      if (held !== undefined) return held.token;
       throw new AccessTokenError(
         "cookies_read_only",
-        "The access token has expired, and a Server Component can't store a renewed one. Let the proxy renew sessions, or call getAccessToken() from a Server Action or Route Handler.",
+        "This server holds no access token for the session, and a Server Component can't store the refresh token a renewal rotates. Let the proxy renew sessions, or call getAccessToken() from a Server Action or Route Handler.",
       );
     }
-    const renewal = await oidc.renew(stored, now);
+    const renewal = await oidc.renew(stored, now, true);
     switch (renewal.status) {
-      case "current":
-        return renewal.session.accessToken;
       case "renewed":
         for (const write of await store.write(renewal.session, existing)) jar.set(write.name, write.value, write.attributes);
-        return renewal.session.accessToken;
+        return renewal.accessToken;
+      case "current":
       case "ended":
+        oidc.forget(stored);
         for (const write of await store.write(null, existing)) jar.set(write.name, write.value, write.attributes);
         throw new AccessTokenError("session_ended", "The session has ended: sign in again.");
       case "unavailable":
-        if (renewal.usable) return renewal.session.accessToken;
-        throw new AccessTokenError("session_unavailable", "The access token has expired and Qeet ID couldn't be reached to renew it.");
+        if (held !== undefined) return held.token;
+        throw new AccessTokenError("session_unavailable", "No access token is at hand and Qeet ID couldn't be reached to renew it.");
     }
   }
 

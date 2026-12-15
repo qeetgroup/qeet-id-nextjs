@@ -1,5 +1,6 @@
+import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type CookieJar, signIn, testQeetID } from "./helpers/browser.js";
+import { APP_URL, type CookieJar, post, signIn, testQeetID } from "./helpers/browser.js";
 import { MEERA, ORGANIZATION_ID, type FakeQeetID, fakeQeetID } from "./helpers/fake-qeet-id.js";
 import { AccessTokenError, type QeetIDNext, QeetIDError, RETURN_TO_HEADER } from "../src/index.js";
 
@@ -35,6 +36,8 @@ const START = new Date("2026-11-05T09:00:00.000Z").getTime();
 
 let qeet: FakeQeetID;
 let qeetId: QeetIDNext;
+
+const refreshes = () => qeet.callsTo("POST /v1/oauth/token").filter((call) => call.form?.get("grant_type") === "refresh_token");
 
 function useJar(jar: CookieJar): void {
   request.cookies = new Map([...jar.cookies].map(([name, cookie]) => [name, cookie.value]));
@@ -144,7 +147,7 @@ describe("getAccessToken", () => {
     vi.setSystemTime(START + 601_000);
     const error = await qeetId.getAccessToken().catch((caught: unknown) => caught);
     expect((error as AccessTokenError).code).toBe("cookies_read_only");
-    expect(qeet.callsTo("POST /v1/oauth/token").filter((call) => call.form?.get("grant_type") === "refresh_token")).toHaveLength(0);
+    expect(refreshes()).toHaveLength(0);
   });
 
   it("throws session_ended and clears the cookie when Qeet ID refuses the renewal", async () => {
@@ -164,6 +167,69 @@ describe("getAccessToken", () => {
     vi.setSystemTime(START + 601_000);
     const error = await qeetId.getAccessToken().catch((caught: unknown) => caught);
     expect((error as AccessTokenError).code).toBe("session_unavailable");
+  });
+
+  it("holds the access token in memory: it is not in the cookie, and Qeet ID isn't asked again", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    useJar(jar);
+    const token = await qeetId.getAccessToken();
+    expect(await qeetId.getAccessToken()).toBe(token);
+    expect(refreshes()).toHaveLength(0);
+    expect(jar.header()).not.toContain(token);
+  });
+
+  it("renews at once in a process that doesn't hold the token, stores the rotated refresh token, then holds the new token", async () => {
+    useJar((await signIn(qeetId, qeet)).jar);
+    const restarted = testQeetID(qeet);
+    const token = await restarted.getAccessToken();
+    expect(refreshes()).toHaveLength(1);
+    expect(refreshes()[0]?.form?.get("refresh_token")).toBe(qeet.refreshTokens[0]);
+    expect(await restarted.getAccessToken()).toBe(token);
+    expect(refreshes()).toHaveLength(1);
+    // The cookie now carries the rotated refresh token: the next renewal uses it, not the spent one.
+    vi.setSystemTime(START + 590_000);
+    await restarted.getAccessToken();
+    expect(refreshes()[1]?.form?.get("refresh_token")).toBe(qeet.refreshTokens[1]);
+    expect(qeet.refreshTokens).toHaveLength(3);
+  });
+
+  it("renews once for requests that need a token together", async () => {
+    useJar((await signIn(qeetId, qeet)).jar);
+    const restarted = testQeetID(qeet);
+    const tokens = await Promise.all(Array.from({ length: 5 }, () => restarted.getAccessToken()));
+    expect(new Set(tokens).size).toBe(1);
+    expect(refreshes()).toHaveLength(1);
+  });
+
+  it("throws cookies_read_only in a Server Component of a process that doesn't hold the token, and never renews", async () => {
+    useJar((await signIn(qeetId, qeet)).jar);
+    request.readOnly = true;
+    const error = await testQeetID(qeet)
+      .getAccessToken()
+      .catch((caught: unknown) => caught);
+    expect((error as AccessTokenError).code).toBe("cookies_read_only");
+    expect(refreshes()).toHaveLength(0);
+  });
+
+  it("gives a Server Component a token after a restart, once the proxy has renewed", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const restarted = testQeetID(qeet);
+    const response = await restarted.proxy()(new NextRequest(new URL("/invoices", APP_URL), { headers: { cookie: jar.header() } }));
+    // The render reads the cookies the proxy forwarded with the request.
+    const header = response.headers.get("x-middleware-request-cookie") ?? "";
+    request.cookies = new Map(header.split("; ").map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
+    request.readOnly = true;
+    expect(await restarted.getAccessToken()).toMatch(/^eyJ/);
+    expect(refreshes()).toHaveLength(1);
+  });
+
+  it("forgets the held token at sign-out: a copy of the cookie kept past it gets none", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const copy = jar.copy();
+    await qeetId.handlers.POST(post("/auth/sign-out", jar));
+    useJar(copy);
+    const error = await qeetId.getAccessToken().catch((caught: unknown) => caught);
+    expect((error as AccessTokenError).code).toBe("session_ended");
   });
 
   it("hands out the token without a refresh token until it expires", async () => {

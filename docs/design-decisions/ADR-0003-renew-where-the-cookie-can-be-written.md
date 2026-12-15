@@ -1,6 +1,6 @@
 # ADR-0003: Renew only where the cookie can be written, once per refresh token
 
-**Status:** Accepted
+**Status:** Accepted; ADR-0005 adds a renewal in `getAccessToken()` when the process holds no access token
 
 ## Context
 
@@ -21,7 +21,7 @@ the provider's checks), each carrying the same cookie.
    `AccessTokenError` `cookies_read_only`; it learns where it runs by setting the session cookie to the
    value it already has.
 2. In a process, renewals carrying the same refresh token share one call, and its answer is reused for
-   30 seconds (keyed by the token's SHA-256, never the token), so a late request with the old cookie
+   60 seconds (keyed by the token's SHA-256, never the token), so a late request with the old cookie
    gets the same new tokens. A refusal is shared too; an outage isn't, so the next request tries again.
 3. The proxy hands the renewed cookie to the same request's render (`NextResponse.next({ request })`),
    so a page never renews again what its proxy just renewed.
