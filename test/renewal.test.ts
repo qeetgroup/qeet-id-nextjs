@@ -27,6 +27,7 @@ async function session(jar: CookieJar): Promise<{ response: Response; body: any 
 }
 
 const refreshes = () => qeet.callsTo("POST /v1/oauth/token").filter((call) => call.form?.get("grant_type") === "refresh_token");
+const keySetReads = () => qeet.callsTo("GET /.well-known/jwks.json").length;
 
 describe("renewal at GET /auth/session", () => {
   it("leaves a fresh access token alone", async () => {
@@ -132,6 +133,42 @@ describe("renewal at GET /auth/session", () => {
     const body = (await (await restarted.handlers.GET(get("/auth/session", jar))).json()) as { session: unknown };
     expect(body.session).not.toBeNull();
     expect(refreshes()).toHaveLength(0);
+  });
+
+  it("renews through a key change: a key published early verifies without reading the keys again", async () => {
+    const next = await qeet.createKey("ES256");
+    qeet.publish(next);
+    const { jar } = await signIn(qeetId, qeet);
+    qeet.signIdToken = (claims) => next.sign(claims);
+    qeet.signAccessToken = (claims) => next.sign(claims);
+    vi.setSystemTime(START + 590_000);
+    expect((await session(jar)).body.session).not.toBeNull();
+    expect(refreshes()).toHaveLength(1);
+    expect(keySetReads()).toBe(1);
+  });
+
+  it("renews after an emergency withdrawal, reading the keys once more for the replacement", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    qeet.retire("test-key-1");
+    const replacement = await qeet.createKey("ES256");
+    qeet.publish(replacement);
+    qeet.signIdToken = (claims) => replacement.sign(claims);
+    qeet.signAccessToken = (claims) => replacement.sign(claims);
+    vi.setSystemTime(START + 590_000);
+    expect((await session(jar)).body.session).not.toBeNull();
+    expect(keySetReads()).toBe(2);
+  });
+
+  it("ends the session cleanly when the renewed ID token's key isn't published, and signing in again works", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const unpublished = await qeet.createKey("ES256");
+    qeet.signIdToken = (claims) => unpublished.sign(claims);
+    vi.setSystemTime(START + 590_000);
+    const { response, body } = await session(jar);
+    expect(body).toEqual({ session: null });
+    expect(response.headers.getSetCookie().join("\n")).toMatch(new RegExp(`^${SESSION_COOKIE}=; .*Max-Age=0`, "m"));
+    qeet.signIdToken = qeet.sign;
+    expect((await session((await signIn(qeetId, qeet)).jar)).body.session).not.toBeNull();
   });
 
   it("ends a session without a refresh token when its access token expires", async () => {

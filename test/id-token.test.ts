@@ -254,6 +254,14 @@ describe("the key cache", () => {
     expect(keySetCalls()).toBe(4);
   });
 
+  it("verifies with a key published early, without reading the keys again", async () => {
+    const next = await publishedKey("ES256");
+    await signInAt(START);
+    signIdTokensWith(next);
+    expect(await signInAt(START + MINUTE)).toBe(SIGNED_IN);
+    expect(keySetCalls()).toBe(2);
+  });
+
   it("verifies with a key published after the keys were read", async () => {
     await signInAt(START);
     signIdTokensWith(await publishedKey(ML_DSA ? "ML-DSA-65" : "ES256"));
