@@ -6,6 +6,11 @@ All notable changes to Qeet ID for Next.js are documented here. The format follo
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-17
+
+Follows the Qeet ID API's rename of tenant to organization and its single token endpoint, through
+`@qeet-id/node` 0.2.0. The session contract, the routes and the exports are unchanged.
+
 ### Changed
 
 - **Breaking: the session cookie keeps the person's claims and the refresh token only.** The ID token is checked
@@ -43,14 +48,6 @@ All notable changes to Qeet ID for Next.js are documented here. The format follo
   read make discovery be read again at once, at most every 30 seconds.
 - **ML-DSA needs the Node.js runtime on Node.js 24.7 or later** and an `@qeet-id/node` with ML-DSA. Elsewhere, an
   ML-DSA sign-in comes back as `invalid_state` and the server's log says why. ES256 is unchanged.
-
-## [0.2.0] — 2026-11-21
-
-Follows the Qeet ID API's rename of tenant to organization and its single token endpoint, through
-`@qeet-id/node` 0.2.0. The session contract, the routes and the exports are unchanged.
-
-### Changed
-
 - **Depends on `@qeet-id/node` and `@qeet-id/react` `^0.2.0`**: 0.1.0 of the node SDK calls routes
   and reads a claim the API no longer has.
 - **The session's organization is read from the ID token's `organization_id` claim**, which
@@ -59,6 +56,17 @@ Follows the Qeet ID API's rename of tenant to organization and its single token 
   `QEET_ID_API_KEY` needs `organization.read` (it was `tenant.read`) and `role.read`.
 - **The code exchange and renewals post to `/v1/oauth/token`**, the API's one token endpoint (they
   posted to `/v1/oauth/token-code`, which is gone).
+
+### Fixed
+
+- **A failed sign-in no longer loops.** The proxy answers a protected page that a failed sign-in came back to
+  (`?authError=`) with a `401` page naming the code and a link to try again, instead of sending it to sign in
+  again; `requireSession()` throws a `QeetIDError` with the code there; and a new sign-in leaves the last one's
+  `authError` off the page it comes back to. Before, a wrong client secret sent the browser round until Qeet ID
+  locked the app out for 15 minutes.
+- **A `picture` that isn't a link stays out of the session.** Only an http(s) `picture` of at most 2,048
+  characters is kept; a whole image sent as a `data:` URL is dropped, so it can't push the session cookie past
+  Node.js's 16 KB header limit.
 
 ## [0.1.0] — 2026-11-05
 
