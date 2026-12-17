@@ -73,6 +73,23 @@ describe("qeetId.proxy()", () => {
     expect(await response.json()).toEqual({ error: { code: "not_signed_in", message: "Sign in first." } });
   });
 
+  it("answers the page a failed sign-in came back to, rather than signing in again", async () => {
+    const response = await qeetId.proxy({ protect: ["/dashboard"] })(request("/dashboard?range=week&authError=session_unavailable"));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const page = await response.text();
+    expect(page).toContain("<code>session_unavailable</code>");
+    // Trying again comes back to the page without the error.
+    expect(page).toContain('href="/auth/sign-in?returnTo=%2Fdashboard%3Frange%3Dweek"');
+  });
+
+  it("shows only a well-formed code on that page", async () => {
+    const page = await (await qeetId.proxy({ protect: ["/dashboard"] })(request("/dashboard?authError=%3Cscript%3E"))).text();
+    expect(page).toContain("<code>server_error</code>");
+    expect(page).not.toContain("<script>");
+  });
+
   it("takes a function for protect", async () => {
     const proxy = qeetId.proxy({ protect: (req) => req.nextUrl.searchParams.has("private") });
     expect((await proxy(request("/page?private"))).status).toBe(307);

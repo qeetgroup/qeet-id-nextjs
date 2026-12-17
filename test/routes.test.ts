@@ -88,6 +88,11 @@ describe("GET /auth/callback", () => {
     expect(exchange?.form?.get("redirect_uri")).toBe(`${APP_URL}/auth/callback`);
   });
 
+  it("comes back without the last sign-in's authError", async () => {
+    const { location } = await signIn(qeetId, qeet, { returnTo: "/invoices?authError=session_unavailable&status=due" });
+    expect(location).toBe(`${APP_URL}/invoices?status=due`);
+  });
+
   it.each([
     ["an absolute URL elsewhere", "https://evil.example/steal", "/"],
     ["a protocol-relative URL", "//evil.example", "/"],

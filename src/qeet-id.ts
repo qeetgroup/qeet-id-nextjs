@@ -36,7 +36,10 @@ export interface QeetIDNext {
   getSession(): Promise<Session | null>;
   /**
    * The session, or a redirect to sign in and back. Call it where protected
-   * data is read: in the page, the Server Action or the Route Handler.
+   * data is read: in the page, the Server Action or the Route Handler. On the
+   * page a failed sign-in came back to (it carries `?authError=`), it throws a
+   * `QeetIDError` with that code instead, as signing in again would loop: show
+   * it with the route's `error.tsx`.
    */
   requireSession(options?: RequireSessionOptions): Promise<Session>;
   /**

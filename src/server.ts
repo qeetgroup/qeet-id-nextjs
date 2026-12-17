@@ -5,7 +5,8 @@
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import { type Session, safeReturnTo } from "@qeet-id/react/contract";
+import { QeetIDError } from "@qeet-id/node";
+import { AUTH_ERROR_PARAMETER, type Session, safeReturnTo } from "@qeet-id/react/contract";
 import type { Config } from "./config.js";
 import { AccessTokenError } from "./errors.js";
 import { type Oidc, RENEWAL_MARGIN_MS } from "./oidc.js";
@@ -44,6 +45,9 @@ export function createServerHelpers(config: Config, store: SessionStore, oidc: O
     const session = await getSession();
     if (session !== null) return session;
     const recorded = options.returnTo ?? (await headers()).get(RETURN_TO_HEADER) ?? "/";
+    // The page a failed sign-in came back to: signing in again would loop, so say why it failed.
+    const failed = new URL(recorded, config.appOrigin).searchParams.get(AUTH_ERROR_PARAMETER);
+    if (failed !== null) throw new QeetIDError(`Signing in didn't succeed (${failed}).`, { code: failed });
     const signIn = new URL(config.routes.signIn, config.appOrigin);
     signIn.searchParams.set("returnTo", safeReturnTo(recorded, config.appOrigin) ?? "/");
     redirect(`${signIn.pathname}${signIn.search}`);

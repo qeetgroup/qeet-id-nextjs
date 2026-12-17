@@ -105,6 +105,13 @@ describe("requireSession", () => {
     expect(await redirectOf(qeetId.requireSession())).toBe("/auth/sign-in?returnTo=%2F");
   });
 
+  it("throws the code instead of signing in again on the page a failed sign-in came back to", async () => {
+    request.headers = new Headers({ [RETURN_TO_HEADER]: "/invoices?authError=access_denied" });
+    const error = await qeetId.requireSession().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(QeetIDError);
+    expect((error as QeetIDError).code).toBe("access_denied");
+  });
+
   it("never returns to another site", async () => {
     request.headers = new Headers({ [RETURN_TO_HEADER]: "https://evil.example/" });
     expect(await redirectOf(qeetId.requireSession())).toBe("/auth/sign-in?returnTo=%2F");

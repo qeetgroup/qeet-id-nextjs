@@ -5,7 +5,7 @@
  * sign in.
  */
 import { NextResponse, type NextRequest } from "next/server";
-import type { ErrorResponse } from "@qeet-id/react/contract";
+import { AUTH_ERROR_PARAMETER, type ErrorResponse } from "@qeet-id/react/contract";
 import type { Config } from "./config.js";
 import { type CookieWrite, applyWrites, cookieHeader } from "./session/cookies.js";
 import type { SessionStore } from "./session/store.js";
@@ -24,7 +24,10 @@ export interface ProxyOptions {
    * The paths only a signed-in person may visit: path prefixes such as
    * `"/dashboard"` (which covers `/dashboard` and `/dashboard/…`, not
    * `/dashboards`), or a function of the request. A signed-out `GET` is sent
-   * to sign in and back; any other method gets `401 not_signed_in`.
+   * to sign in and back; any other method gets `401 not_signed_in`. The page a
+   * failed sign-in came back to (it carries `?authError=`) gets a `401` page
+   * saying so, with a link to try again, instead of another sign-in, which
+   * would loop.
    *
    * The proxy is a first check, not the only one: check the session again
    * where the data is read (`requireSession()`), as Next.js advises.
@@ -65,6 +68,8 @@ export function createProxy(config: Config, store: SessionStore, oidc: Oidc, isP
 
     if (session === null && isProtected(request)) {
       if (request.method === "GET" || request.method === "HEAD") {
+        const failed = request.nextUrl.searchParams.get(AUTH_ERROR_PARAMETER);
+        if (failed !== null) return withWrites(signInFailed(config, request.nextUrl, failed), writes);
         const signIn = new URL(config.routes.signIn, config.appOrigin);
         signIn.searchParams.set("returnTo", `${pathname}${search}`);
         return withWrites(NextResponse.redirect(signIn, { headers: { "cache-control": "no-store" } }), writes);
@@ -82,6 +87,34 @@ export function createProxy(config: Config, store: SessionStore, oidc: Oidc, isP
     if (writes.length > 0) response.headers.set("cache-control", "private, no-store");
     return withWrites(response, writes);
   };
+}
+
+/** An error code as the callback passes it on; anything else is shown as `server_error`. */
+const SIGN_IN_ERROR_CODE = /^[a-z_]{1,64}$/;
+
+/**
+ * The answer to a protected page that a failed sign-in came back to: why it
+ * failed, and a link to sign in again, coming back to the page without the error.
+ */
+function signInFailed(config: Config, url: URL, failed: string): NextResponse {
+  const code = SIGN_IN_ERROR_CODE.test(failed) ? failed : "server_error";
+  const page = new URL(`${url.pathname}${url.search}`, config.appOrigin);
+  page.searchParams.delete(AUTH_ERROR_PARAMETER);
+  const retry = new URL(config.routes.signIn, config.appOrigin);
+  retry.searchParams.set("returnTo", `${page.pathname}${page.search}`);
+  const html = [
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Signing in didn’t succeed</title></head><body>',
+    `<h1>Signing in didn’t succeed</h1><p>The sign-in came back with <code>${code}</code>.</p>`,
+    `<p><a href="${escapeHtml(`${retry.pathname}${retry.search}`)}">Try again</a></p></body></html>`,
+  ].join("");
+  return new NextResponse(html, {
+    status: 401,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 function withWrites(response: NextResponse, writes: readonly CookieWrite[]): NextResponse {
