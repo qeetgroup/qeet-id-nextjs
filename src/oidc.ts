@@ -397,8 +397,18 @@ function userFrom(claims: Record<string, unknown>): StoredSession["user"] {
     email,
     emailVerified: email !== null && claims.email_verified === true,
     name: stringOrNull(claims.name),
-    picture: stringOrNull(claims.picture),
+    picture: pictureLink(claims.picture),
   };
+}
+
+/** The longest `picture` the session keeps: a link fits in the cookie, a whole image doesn't. */
+const MAX_PICTURE_LENGTH = 2048;
+
+/** `picture` when it's an http(s) link short enough to keep; a `data:` image or anything else is dropped. */
+function pictureLink(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > MAX_PICTURE_LENGTH || !URL.canParse(value)) return null;
+  const { protocol } = new URL(value);
+  return protocol === "https:" || protocol === "http:" ? value : null;
 }
 
 /** Discovery's `pq_jwks_uri`, `undefined` with post-quantum off; fails closed unless https on `jwks_uri`'s origin. */

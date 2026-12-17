@@ -249,6 +249,17 @@ describe("GET /auth/session", () => {
     expect(body.session).toMatchObject({ organization: { id: ORGANIZATION_ID, name: null }, roles: [], permissions: [] });
   });
 
+  it("keeps a picture link, but not a whole image, so the cookie stays small", async () => {
+    const image = `data:image/png;base64,${"A".repeat(10_000)}`;
+    const photo = await signIn(qeetId, qeet, { user: { ...MEERA, picture: image } });
+    expect((await json(await qeetId.handlers.GET(get("/auth/session", photo.jar)))).session.user.picture).toBeNull();
+    expect(photo.jar.header().length).toBeLessThan(8_000);
+    const link = await signIn(qeetId, qeet, { user: { ...MEERA, picture: "https://cdn.tutorkhata.in/people/meera.png" } });
+    expect((await json(await qeetId.handlers.GET(get("/auth/session", link.jar)))).session.user.picture).toBe(
+      "https://cdn.tutorkhata.in/people/meera.png",
+    );
+  });
+
   it("maps missing claims to null, and emailVerified to false without an email", async () => {
     const { jar } = await signIn(qeetId, qeet, { user: { sub: "c3a1", organization_id: ORGANIZATION_ID } });
     const body = await json(await qeetId.handlers.GET(get("/auth/session", jar)));
