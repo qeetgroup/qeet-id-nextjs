@@ -26,7 +26,8 @@ async function session(jar: CookieJar): Promise<{ response: Response; body: any 
   return { response, body: JSON.parse(await response.clone().text()) };
 }
 
-const refreshes = () => qeet.callsTo("POST /v1/oauth/token-code").filter((call) => call.form?.get("grant_type") === "refresh_token");
+const refreshes = () => qeet.callsTo("POST /v1/oauth/token").filter((call) => call.form?.get("grant_type") === "refresh_token");
+const keySetReads = () => qeet.callsTo("GET /.well-known/jwks.json").length;
 
 describe("renewal at GET /auth/session", () => {
   it("leaves a fresh access token alone", async () => {
@@ -56,7 +57,7 @@ describe("renewal at GET /auth/session", () => {
 
   it("ends the session when Qeet ID refuses the refresh token", async () => {
     const { jar } = await signIn(qeetId, qeet);
-    qeet.override("POST /v1/oauth/token-code", () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+    qeet.override("POST /v1/oauth/token", () => Response.json({ error: "invalid_grant" }, { status: 400 }));
     vi.setSystemTime(START + 590_000);
     const { response, body } = await session(jar);
     expect(body).toEqual({ session: null });
@@ -66,7 +67,7 @@ describe("renewal at GET /auth/session", () => {
 
   it("keeps the session while the access token lasts when Qeet ID can't be reached", async () => {
     const { jar } = await signIn(qeetId, qeet);
-    qeet.override("POST /v1/oauth/token-code", () => new Response("bad gateway", { status: 502 }));
+    qeet.override("POST /v1/oauth/token", () => new Response("bad gateway", { status: 502 }));
     vi.setSystemTime(START + 570_000);
     const usable = await session(jar);
     expect(usable.response.status).toBe(200);
@@ -116,6 +117,60 @@ describe("renewal at GET /auth/session", () => {
     expect((await session(jar)).body).toEqual({ session: null });
   });
 
+  it("verifies the renewed ID token's signature, and ends the session when it's forged", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const other = await fakeQeetID();
+    qeet.signIdToken = other.sign; // right claims, same kid, another key
+    vi.setSystemTime(START + 590_000);
+    expect((await session(jar)).body).toEqual({ session: null });
+  });
+
+  it("keeps the session without spending the refresh token when discovery can't be read", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    qeet.override("GET /.well-known/openid-configuration", () => new Response("down", { status: 503 }));
+    vi.setSystemTime(START + 590_000);
+    const restarted = testQeetID(qeet);
+    const body = (await (await restarted.handlers.GET(get("/auth/session", jar))).json()) as { session: unknown };
+    expect(body.session).not.toBeNull();
+    expect(refreshes()).toHaveLength(0);
+  });
+
+  it("renews through a key change: a key published early verifies without reading the keys again", async () => {
+    const next = await qeet.createKey("ES256");
+    qeet.publish(next);
+    const { jar } = await signIn(qeetId, qeet);
+    qeet.signIdToken = (claims) => next.sign(claims);
+    qeet.signAccessToken = (claims) => next.sign(claims);
+    vi.setSystemTime(START + 590_000);
+    expect((await session(jar)).body.session).not.toBeNull();
+    expect(refreshes()).toHaveLength(1);
+    expect(keySetReads()).toBe(1);
+  });
+
+  it("renews after an emergency withdrawal, reading the keys once more for the replacement", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    qeet.retire("test-key-1");
+    const replacement = await qeet.createKey("ES256");
+    qeet.publish(replacement);
+    qeet.signIdToken = (claims) => replacement.sign(claims);
+    qeet.signAccessToken = (claims) => replacement.sign(claims);
+    vi.setSystemTime(START + 590_000);
+    expect((await session(jar)).body.session).not.toBeNull();
+    expect(keySetReads()).toBe(2);
+  });
+
+  it("ends the session cleanly when the renewed ID token's key isn't published, and signing in again works", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const unpublished = await qeet.createKey("ES256");
+    qeet.signIdToken = (claims) => unpublished.sign(claims);
+    vi.setSystemTime(START + 590_000);
+    const { response, body } = await session(jar);
+    expect(body).toEqual({ session: null });
+    expect(response.headers.getSetCookie().join("\n")).toMatch(new RegExp(`^${SESSION_COOKIE}=; .*Max-Age=0`, "m"));
+    qeet.signIdToken = qeet.sign;
+    expect((await session((await signIn(qeetId, qeet)).jar)).body.session).not.toBeNull();
+  });
+
   it("ends a session without a refresh token when its access token expires", async () => {
     qeet.issueRefreshTokens = false;
     const { jar } = await signIn(qeetId, qeet);
@@ -137,7 +192,7 @@ describe("renewal at GET /auth/session", () => {
 
   it("keeps the user from the session when a renewal returns no ID token", async () => {
     const { jar } = await signIn(qeetId, qeet);
-    qeet.override("POST /v1/oauth/token-code", (call) =>
+    qeet.override("POST /v1/oauth/token", (call) =>
       call.form?.get("grant_type") === "refresh_token"
         ? Response.json({ access_token: "at-2", token_type: "Bearer", expires_in: 600, refresh_token: "rt-2" })
         : undefined,

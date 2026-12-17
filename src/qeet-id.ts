@@ -23,8 +23,9 @@ export interface QeetIDNext {
    */
   readonly handlers: RouteHandlers;
   /**
-   * The proxy, for `proxy.ts`: renews sessions ahead of expiry and sends
-   * signed-out visitors of `protect`ed paths to sign in.
+   * The proxy, for `proxy.ts`: renews sessions ahead of expiry, or when this
+   * process holds no access token, and sends signed-out visitors of
+   * `protect`ed paths to sign in.
    */
   proxy(options?: ProxyOptions): QeetIDProxy;
   /**
@@ -35,13 +36,17 @@ export interface QeetIDNext {
   getSession(): Promise<Session | null>;
   /**
    * The session, or a redirect to sign in and back. Call it where protected
-   * data is read: in the page, the Server Action or the Route Handler.
+   * data is read: in the page, the Server Action or the Route Handler. On the
+   * page a failed sign-in came back to (it carries `?authError=`), it throws a
+   * `QeetIDError` with that code instead, as signing in again would loop: show
+   * it with the route's `error.tsx`.
    */
   requireSession(options?: RequireSessionOptions): Promise<Session>;
   /**
-   * An access token for calling your APIs as the signed-in person, renewed
-   * when it has less than a minute left (where the cookie can be written).
-   * Throws an `AccessTokenError`. Never send it to the browser.
+   * An access token for calling your APIs as the signed-in person, held in
+   * this process's memory and renewed when it has less than a minute left or
+   * the process holds none (where the cookie can be written). Throws an
+   * `AccessTokenError`. Never send it to the browser.
    */
   getAccessToken(): Promise<string>;
 }

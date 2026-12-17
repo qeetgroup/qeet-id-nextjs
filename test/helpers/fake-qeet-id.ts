@@ -1,6 +1,6 @@
 /**
  * A stand-in for Qeet ID's endpoints, behind a `fetch` function: discovery,
- * JWKS, the authorization request (as `authorize`), the token endpoint with
+ * the two key sets, the authorization request (as `authorize`), the token endpoint with
  * PKCE checks and refresh-token rotation with reuse detection (as the server
  * does), revocation, and the two management lookups. No network.
  */
@@ -9,7 +9,7 @@ export const BASE_URL = "https://api.id.qeet.test";
 export const ISSUER = "https://api.id.qeet.test";
 export const CLIENT_ID = "app_brightleaf_web";
 export const CLIENT_SECRET = "secret_for_tests_only";
-export const TENANT_ID = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f";
+export const ORGANIZATION_ID = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f";
 
 export interface FakeUser {
   sub: string;
@@ -17,7 +17,7 @@ export interface FakeUser {
   email_verified?: boolean;
   name?: string;
   picture?: string;
-  tenant_id?: string;
+  organization_id?: string;
 }
 
 export const MEERA: FakeUser = {
@@ -26,8 +26,21 @@ export const MEERA: FakeUser = {
   email_verified: true,
   name: "Meera Iyer",
   picture: "https://cdn.brightleaffoods.in/people/meera.png",
-  tenant_id: TENANT_ID,
+  organization_id: ORGANIZATION_ID,
 };
+
+/** What Qeet ID signs tokens with: ES256 by default, ML-DSA when an application chooses it. */
+export type SigningAlg = "ES256" | "ML-DSA-65" | "ML-DSA-87";
+
+/** A signing key the fake can publish and sign with. */
+export interface FakeKey {
+  kid: string;
+  alg: SigningAlg;
+  /** The public key as Qeet ID publishes it. */
+  jwk: Record<string, unknown>;
+  /** Signs a JWT with this key; `header` adds to or replaces the header's members. */
+  sign(claims: Record<string, unknown>, header?: Record<string, unknown>): Promise<string>;
+}
 
 export interface RecordedCall {
   method: string;
@@ -55,10 +68,24 @@ export interface FakeQeetID {
   calls: RecordedCall[];
   /** Plays the hosted sign-in: answers an authorization URL with the callback URL Qeet ID would redirect to. */
   authorize(authorizationUrl: string, user?: FakeUser): string;
-  /** Signs a JWT with the issuer's key. */
+  /** Signs a JWT with the issuer's ES256 key. */
   sign(claims: Record<string, unknown>): Promise<string>;
+  /** Makes a key; `publish` it for verifiers to find it. ML-DSA needs a runtime with ML-DSA in Web Crypto. */
+  createKey(alg: SigningAlg, kid?: string): Promise<FakeKey>;
+  /** Publishes a key: an ML-DSA key in the post-quantum key set only, as Qeet ID does. */
+  publish(key: FakeKey): void;
+  /** Takes a key out of both key sets. */
+  retire(kid: string): void;
+  /** Whether post-quantum tokens are on: discovery has `pq_jwks_uri`, and the post-quantum key set is served. */
+  postQuantum: boolean;
+  /** The `pq_jwks_uri` discovery names while post-quantum tokens are on. */
+  pqJwksUri: string;
+  /** The key sets' `Cache-Control`, or `null` for none. */
+  keySetCacheControl: string | null;
   /** Signs the ID tokens the token endpoint issues: `sign` unless a test replaces it. */
   signIdToken(claims: Record<string, unknown>): Promise<string>;
+  /** Signs the access tokens the token endpoint issues: `sign` unless a test replaces it. */
+  signAccessToken(claims: Record<string, unknown>): Promise<string>;
   /** Replaces one route's answer; return undefined to fall through to the default. */
   override(route: string, answer: (call: RecordedCall) => Response | undefined | Promise<Response | undefined>): void;
   /** How long access tokens live, in seconds. */
@@ -71,34 +98,27 @@ export interface FakeQeetID {
 }
 
 export async function fakeQeetID(): Promise<FakeQeetID> {
-  const keys = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
-  const jwk = await crypto.subtle.exportKey("jwk", keys.publicKey);
-  const kid = "test-key-1";
+  const issuerKey = await createKey("ES256", "test-key-1");
+  const published = new Map<string, FakeKey>([[issuerKey.kid, issuerKey]]);
   const codes = new Map<string, IssuedCode>();
   const refresh = new Map<string, IssuedRefresh>();
   const overrides = new Map<string, (call: RecordedCall) => Response | undefined | Promise<Response | undefined>>();
   const calls: RecordedCall[] = [];
 
-  async function sign(claims: Record<string, unknown>): Promise<string> {
-    const header = b64(JSON.stringify({ alg: "ES256", kid, typ: "JWT" }));
-    const payload = b64(JSON.stringify(claims));
-    const signature = await crypto.subtle.sign(
-      { name: "ECDSA", hash: "SHA-256" },
-      keys.privateKey,
-      new TextEncoder().encode(`${header}.${payload}`),
-    );
-    return `${header}.${payload}.${Buffer.from(signature).toString("base64url")}`;
+  function keySet(postQuantum: boolean): Response {
+    const keys = [...published.values()].filter((key) => postQuantum || key.alg === "ES256").map((key) => key.jwk);
+    return Response.json({ keys }, fake.keySetCacheControl === null ? {} : { headers: { "cache-control": fake.keySetCacheControl } });
   }
 
   async function tokens(user: FakeUser, nonce: string | null, scope: string): Promise<Response> {
     const now = Math.floor(Date.now() / 1000);
     const idClaims: Record<string, unknown> = { iss: ISSUER, sub: user.sub, aud: CLIENT_ID, iat: now, exp: now + fake.accessTokenSeconds };
     if (nonce) idClaims.nonce = nonce;
-    for (const key of ["email", "email_verified", "name", "picture", "tenant_id"] as const) {
+    for (const key of ["email", "email_verified", "name", "picture", "organization_id"] as const) {
       if (user[key] !== undefined) idClaims[key] = user[key];
     }
     const body: Record<string, unknown> = {
-      access_token: await sign({
+      access_token: await fake.signAccessToken({
         iss: ISSUER,
         sub: user.sub,
         aud: "qeet-id",
@@ -135,18 +155,18 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
       return Response.json({
         issuer: ISSUER,
         authorization_endpoint: `${BASE_URL}/v1/oauth/authorize`,
-        token_endpoint: `${BASE_URL}/v1/oauth/token-code`,
+        token_endpoint: `${BASE_URL}/v1/oauth/token`,
         jwks_uri: `${BASE_URL}/.well-known/jwks.json`,
+        ...(fake.postQuantum ? { pq_jwks_uri: fake.pqJwksUri } : {}),
         end_session_endpoint: `${BASE_URL}/v1/oauth/logout`,
         revocation_endpoint: `${BASE_URL}/oauth/revoke`,
         code_challenge_methods_supported: ["S256"],
         authorization_response_iss_parameter_supported: true,
       });
     }
-    if (route === "GET /.well-known/jwks.json") {
-      return Response.json({ keys: [{ kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, kid, use: "sig", alg: "ES256" }] });
-    }
-    if (route === "POST /v1/oauth/token-code") {
+    if (route === "GET /.well-known/jwks.json") return keySet(false);
+    if (route === "GET /.well-known/jwks-pq.json" && fake.postQuantum) return keySet(true);
+    if (route === "POST /v1/oauth/token") {
       const form = call.form ?? new URLSearchParams();
       if (form.get("client_id") !== CLIENT_ID || form.get("client_secret") !== CLIENT_SECRET) return oauthError("invalid_client", 401);
       if (form.get("grant_type") === "authorization_code") {
@@ -175,10 +195,10 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
       if (issued) issued.revoked = true;
       return new Response(null, { status: 200 });
     }
-    if (route === `GET /v1/tenants/${TENANT_ID}`) {
-      return Response.json({ id: TENANT_ID, slug: "brightleaf-foods", name: "Brightleaf Foods" });
+    if (route === `GET /v1/organizations/${ORGANIZATION_ID}`) {
+      return Response.json({ id: ORGANIZATION_ID, slug: "brightleaf-foods", name: "Brightleaf Foods" });
     }
-    if (route === `GET /v1/users/${MEERA.sub}/tenants/${TENANT_ID}/permissions`) {
+    if (route === `GET /v1/users/${MEERA.sub}/organizations/${ORGANIZATION_ID}/permissions`) {
       return Response.json({
         permissions: ["invoice.read", "invoice.approve", "invoice.read"],
         grants: [
@@ -194,6 +214,9 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
     calls,
     accessTokenSeconds: 600,
     issueRefreshTokens: true,
+    postQuantum: true,
+    pqJwksUri: `${BASE_URL}/.well-known/jwks-pq.json`,
+    keySetCacheControl: "public, max-age=3600",
     refreshTokens: [],
     async fetch(input, init) {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
@@ -225,8 +248,16 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
       callback.searchParams.set("iss", ISSUER);
       return callback.toString();
     },
-    sign,
-    signIdToken: sign,
+    sign: (claims) => issuerKey.sign(claims),
+    signIdToken: (claims) => issuerKey.sign(claims),
+    signAccessToken: (claims) => issuerKey.sign(claims),
+    createKey,
+    publish(key) {
+      published.set(key.kid, key);
+    },
+    retire(kid) {
+      published.delete(kid);
+    },
     override(route, answer) {
       overrides.set(route, answer);
     },
@@ -235,6 +266,29 @@ export async function fakeQeetID(): Promise<FakeQeetID> {
     },
   };
   return fake;
+}
+
+/** A new key pair and its public JWK, as Qeet ID publishes it (RFC 7517; AKP from RFC 9964). */
+async function createKey(alg: SigningAlg, kid: string = random()): Promise<FakeKey> {
+  const params = alg === "ES256" ? { name: "ECDSA", namedCurve: "P-256" } : { name: alg };
+  const pair = (await crypto.subtle.generateKey(params, true, ["sign", "verify"])) as CryptoKeyPair;
+  const exported = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey & { pub?: string };
+  const jwk =
+    alg === "ES256"
+      ? { kty: "EC", crv: "P-256", x: exported.x, y: exported.y, kid, use: "sig", alg }
+      : { kty: "AKP", alg, pub: exported.pub, kid, use: "sig" };
+  return {
+    kid,
+    alg,
+    jwk,
+    async sign(claims, header = {}) {
+      const head = b64(JSON.stringify({ alg, kid, typ: "JWT", ...header }));
+      const payload = b64(JSON.stringify(claims));
+      const algorithm = alg === "ES256" ? { name: "ECDSA", hash: "SHA-256" } : { name: alg };
+      const signature = await crypto.subtle.sign(algorithm, pair.privateKey, new TextEncoder().encode(`${head}.${payload}`));
+      return `${head}.${payload}.${Buffer.from(signature).toString("base64url")}`;
+    },
+  };
 }
 
 function b64(text: string): string {

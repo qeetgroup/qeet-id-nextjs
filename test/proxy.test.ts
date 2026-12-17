@@ -21,6 +21,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const refreshes = () => qeet.callsTo("POST /v1/oauth/token").filter((call) => call.form?.get("grant_type") === "refresh_token");
+
 function request(path: string, jar?: CookieJar, init: { method?: string; headers?: Record<string, string> } = {}): NextRequest {
   return new NextRequest(new URL(path, APP_URL), {
     method: init.method ?? "GET",
@@ -71,6 +73,23 @@ describe("qeetId.proxy()", () => {
     expect(await response.json()).toEqual({ error: { code: "not_signed_in", message: "Sign in first." } });
   });
 
+  it("answers the page a failed sign-in came back to, rather than signing in again", async () => {
+    const response = await qeetId.proxy({ protect: ["/dashboard"] })(request("/dashboard?range=week&authError=session_unavailable"));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const page = await response.text();
+    expect(page).toContain("<code>session_unavailable</code>");
+    // Trying again comes back to the page without the error.
+    expect(page).toContain('href="/auth/sign-in?returnTo=%2Fdashboard%3Frange%3Dweek"');
+  });
+
+  it("shows only a well-formed code on that page", async () => {
+    const page = await (await qeetId.proxy({ protect: ["/dashboard"] })(request("/dashboard?authError=%3Cscript%3E"))).text();
+    expect(page).toContain("<code>server_error</code>");
+    expect(page).not.toContain("<script>");
+  });
+
   it("takes a function for protect", async () => {
     const proxy = qeetId.proxy({ protect: (req) => req.nextUrl.searchParams.has("private") });
     expect((await proxy(request("/page?private"))).status).toBe(307);
@@ -96,9 +115,25 @@ describe("qeetId.proxy()", () => {
     expect(forwarded(response, "cookie")).toContain(`${SESSION_COOKIE}=${renewed.cookies.get(SESSION_COOKIE)?.value}`);
   });
 
+  it("renews in a process that holds no access token, after a restart, and hands the new cookie to the render", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const response = await testQeetID(qeet).proxy()(request("/invoices", jar));
+    expect(refreshes()).toHaveLength(1);
+    const renewed = jar.copy().take(response);
+    expect(renewed.cookies.get(SESSION_COOKIE)?.value).not.toBe(jar.cookies.get(SESSION_COOKIE)?.value);
+    expect(forwarded(response, "cookie")).toContain(`${SESSION_COOKIE}=${renewed.cookies.get(SESSION_COOKIE)?.value}`);
+  });
+
+  it("renews once for requests that reach such a process together", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    const proxy = testQeetID(qeet).proxy();
+    await Promise.all([proxy(request("/invoices", jar)), proxy(request("/reports", jar)), proxy(request("/", jar))]);
+    expect(refreshes()).toHaveLength(1);
+  });
+
   it("clears an ended session and then treats the visitor as signed out", async () => {
     const { jar } = await signIn(qeetId, qeet);
-    qeet.override("POST /v1/oauth/token-code", () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+    qeet.override("POST /v1/oauth/token", () => Response.json({ error: "invalid_grant" }, { status: 400 }));
     vi.setSystemTime(START + 590_000);
     const response = await qeetId.proxy({ protect: ["/dashboard"] })(request("/dashboard", jar));
     expect(response.status).toBe(307);
@@ -116,7 +151,7 @@ describe("qeetId.proxy()", () => {
 
   it("keeps the session when Qeet ID can't be reached", async () => {
     const { jar } = await signIn(qeetId, qeet);
-    qeet.override("POST /v1/oauth/token-code", () => new Response("down", { status: 503 }));
+    qeet.override("POST /v1/oauth/token", () => new Response("down", { status: 503 }));
     vi.setSystemTime(START + 610_000);
     const response = await qeetId.proxy({ protect: ["/dashboard"] })(request("/dashboard", jar));
     expect(response.headers.get("x-middleware-next")).toBe("1");
@@ -129,6 +164,6 @@ describe("qeetId.proxy()", () => {
     const response = await qeetId.proxy({ protect: () => true })(request("/auth/session", jar));
     expect(response.headers.get("x-middleware-next")).toBe("1");
     expect(response.headers.getSetCookie()).toEqual([]);
-    expect(qeet.callsTo("POST /v1/oauth/token-code").filter((call) => call.form?.get("grant_type") === "refresh_token")).toHaveLength(0);
+    expect(qeet.callsTo("POST /v1/oauth/token").filter((call) => call.form?.get("grant_type") === "refresh_token")).toHaveLength(0);
   });
 });
