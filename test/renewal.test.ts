@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CookieJar, get, signIn, testQeetID } from "./helpers/browser.js";
-import { CLIENT_ID, ISSUER, type FakeQeetID, fakeQeetID } from "./helpers/fake-qeet-id.js";
+import { CLIENT_ID, ISSUER, ORDERS_API, type FakeQeetID, fakeQeetID } from "./helpers/fake-qeet-id.js";
 import type { QeetIDNext } from "../src/index.js";
 
 const SESSION_COOKIE = "__Host-Http-qeet-id-session";
@@ -46,6 +46,7 @@ describe("renewal at GET /auth/session", () => {
     const { response, body } = await session(jar);
     expect(refreshes()).toHaveLength(1);
     expect(refreshes()[0]?.form?.get("refresh_token")).toBe(qeet.refreshTokens[0]);
+    expect(refreshes()[0]?.form?.has("resource")).toBe(false);
     expect(Date.parse(body.session.expiresAt)).toBe(Date.parse(before) + 545_000);
     jar.take(response);
     // The new cookie carries the rotated refresh token: the next renewal uses it.
@@ -216,5 +217,35 @@ describe("renewal at GET /auth/session", () => {
     expect(refreshes()).toHaveLength(2);
     // Refused for the audience, not by Qeet ID: the second refresh token was fresh.
     expect(refreshes()[1]?.form?.get("refresh_token")).toBe(qeet.refreshTokens[1]);
+  });
+});
+
+describe("renewal with a resource (RFC 8707)", () => {
+  it("repeats the resource on every renewal", async () => {
+    qeetId = testQeetID(qeet, { resource: ORDERS_API });
+    const { jar } = await signIn(qeetId, qeet);
+    vi.setSystemTime(START + 590_000);
+    const { response, body } = await session(jar);
+    expect(body.session).not.toBeNull();
+    expect(refreshes()[0]?.form?.get("resource")).toBe(ORDERS_API);
+    jar.take(response);
+    vi.setSystemTime(START + 590_000 + 590_000);
+    expect((await session(jar)).body.session).not.toBeNull();
+    expect(refreshes()[1]?.form?.get("resource")).toBe(ORDERS_API);
+  });
+
+  it("ends a session signed in for no resource or another at its next renewal; signing in again gets the set one", async () => {
+    const { jar } = await signIn(qeetId, qeet);
+    // The app now asks for its orders API: Qeet ID refuses to switch the grant's resource.
+    qeetId = testQeetID(qeet, { resource: ORDERS_API });
+    vi.setSystemTime(START + 590_000);
+    const { response, body } = await session(jar);
+    expect(body).toEqual({ session: null });
+    expect(refreshes()[0]?.form?.get("resource")).toBe(ORDERS_API);
+    jar.take(response);
+    expect(jar.cookies.has(SESSION_COOKIE)).toBe(false);
+    const again = await signIn(qeetId, qeet, { jar });
+    vi.setSystemTime(START + 590_000 + 590_000);
+    expect((await session(again.jar)).body.session).not.toBeNull();
   });
 });

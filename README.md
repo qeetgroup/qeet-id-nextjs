@@ -111,6 +111,7 @@ QEET_ID_APP_URL=http://localhost:3000
 | `QEET_ID_REDIRECT_URI` | | `{APP_URL}/auth/callback` | Only when the public callback address differs, such as behind a rewrite. Same origin as the app |
 | `QEET_ID_POST_LOGOUT_REDIRECT_URI` | | `{APP_URL}/` | Where Qeet ID sends people after signing out |
 | `QEET_ID_SCOPES` | | `openid profile email offline_access` | Space-separated; `openid` is required. `offline_access` asks for the refresh token |
+| `QEET_ID_RESOURCE` | | | The API the access token is for (RFC 8707), such as `https://orders.example.com`, exactly as registered for your organization. See [A token for your own API](#-a-token-for-your-own-api) |
 | `QEET_ID_API_KEY` | | | A server-side API key with `organization.read` and `role.read`, to add the organization's name and the person's roles and permissions to the session |
 
 Every variable is also an option of `createQeetID()`, which wins over the environment; `basePath` (default
@@ -268,11 +269,37 @@ that renew the same session together in one process make one call. It throws an
 | `code` | When | |
 |:--|:--|:--|
 | `not_signed_in` | nobody is signed in | sign in |
-| `session_ended` | Qeet ID refused the renewal: signed out elsewhere, revoked, or suspended | sign in again |
+| `session_ended` | Qeet ID refused the renewal: signed out elsewhere, revoked, suspended, or signed in for another resource | sign in again |
 | `cookies_read_only` | a renewal is needed in a Server Component, where Next.js can't store the rotated refresh token: the token expired, or this process holds none | let the proxy renew, or call it from a Server Action or Route Handler |
 | `session_unavailable` | no token is at hand and Qeet ID couldn't be reached | try again shortly |
 
 Never send the access token to the browser.
+
+### 🎯 A token for your own API
+
+By default the access token carries Qeet ID's shared audience, `qeet-id`. To call your own API, such as an order
+service, with a token meant for it alone:
+
+1. Register the API as a resource for your organization, by its identifier: an absolute URI such as
+   `https://orders.example.com` (on a domain your organization has verified), or a URN. Use Qeet ID's API
+   (`POST /v1/organizations/{organizationId}/oidc/resources`, or `applications.resources.create()` in
+   `@qeet-id/node`).
+2. Set `QEET_ID_RESOURCE` (or the `resource` option) to exactly that identifier.
+
+```sh
+QEET_ID_RESOURCE=https://orders.example.com
+```
+
+Sign-in then asks for it (RFC 8707): `resource` goes on the authorization request, the code exchange and every
+renewal, and `getAccessToken()` returns a token whose audience (`aud`) is that resource alone, so only that API
+accepts it. The API checks both `aud` and the token's `organization_id`: every organization's tokens share one issuer.
+
+- **One resource per app.** Qeet ID binds a sign-in to one resource and keeps it on every renewal, so it can't be
+  chosen per request.
+- **Not registered:** the sign-in comes back with `?authError=invalid_target`.
+- **Changed:** a session signed in for another resource, or none, ends at its next renewal (`session_ended`) and
+  the person signs in again. **Removed:** sessions already signed in keep tokens for the old resource until they
+  sign in again.
 
 ## 🏢 Organisations
 

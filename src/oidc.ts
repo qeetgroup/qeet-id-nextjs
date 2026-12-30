@@ -122,7 +122,7 @@ export class Oidc {
     return this.#discovery.document;
   }
 
-  /** A new authorization request: code with PKCE S256, `state` and `nonce` (OAuth 2.1, RFC 9700 §2.1.1). */
+  /** A new authorization request: code with PKCE S256, `state` and `nonce` (OAuth 2.1, RFC 9700 §2.1.1), and the resource if set. */
   async startSignIn(returnTo: string): Promise<SignInStart> {
     const document = await this.discovery();
     const pending: PendingSignIn = { v: 1, state: randomToken(), nonce: randomToken(), codeVerifier: randomToken(), returnTo };
@@ -131,6 +131,8 @@ export class Oidc {
     url.searchParams.set("client_id", this.#config.clientId);
     url.searchParams.set("redirect_uri", this.#config.redirectUri);
     url.searchParams.set("scope", this.#config.scope);
+    // RFC 8707: the code, and every token of its grant, is for this resource.
+    if (this.#config.resource !== undefined) url.searchParams.set("resource", this.#config.resource);
     url.searchParams.set("state", pending.state);
     url.searchParams.set("nonce", pending.nonce);
     url.searchParams.set("code_challenge", await s256(pending.codeVerifier));
@@ -167,6 +169,7 @@ export class Oidc {
         code,
         redirect_uri: this.#config.redirectUri,
         code_verifier: pending.codeVerifier,
+        ...(this.#config.resource === undefined ? {} : { resource: this.#config.resource }),
       });
     } catch (error) {
       throw new SignInFailure("session_unavailable", "The authorization code could not be exchanged.", { cause: error });
@@ -327,6 +330,8 @@ export class Oidc {
       client_id: this.#config.clientId,
       client_secret: this.#config.clientSecret,
       refresh_token: refreshToken,
+      // A grant bound to another resource is refused (invalid_target): the session ends.
+      ...(this.#config.resource === undefined ? {} : { resource: this.#config.resource }),
     });
     this.#renewals.set(key, { result, until: now + RENEWAL_REUSE_MS });
     // A refusal is shared like an answer; an outage isn't, so the next request tries again.
