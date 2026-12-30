@@ -46,6 +46,13 @@ export interface QeetIDNextOptions {
   /** The scopes to ask for. `QEET_ID_SCOPES`, space-separated; default `openid profile email offline_access`. */
   scopes?: string | readonly string[];
   /**
+   * The API the access token is for (RFC 8707), such as
+   * `https://orders.example.com`: exactly as registered for the organisation
+   * in Qeet ID. The token names it alone as its audience. `QEET_ID_RESOURCE`;
+   * optional: without it the token has Qeet ID's default audience.
+   */
+  resource?: string;
+  /**
    * A server-side API key, to look up the organisation's name and the
    * person's roles and permissions for the session. `QEET_ID_API_KEY`;
    * optional: without it they are `null` and `[]`.
@@ -72,6 +79,8 @@ export interface Config {
   callbackPath: string;
   postLogoutRedirectUri: string;
   scope: string;
+  /** The RFC 8707 resource, as written; `undefined` for none. */
+  resource: string | undefined;
   apiKey: string | undefined;
   basePath: string;
   routes: SessionRoutes;
@@ -166,6 +175,14 @@ export function resolveConfig(options: QeetIDNextOptions = {}, env: Env = proces
   const scopes = readScopes(options.scopes, env.QEET_ID_SCOPES);
   if (!scopes.includes("openid")) problems.push("QEET_ID_SCOPES (scopes) must include openid: the session is built from the ID token.");
 
+  const resource = read(options.resource, "QEET_ID_RESOURCE");
+  // RFC 8707 §2: an absolute URI without a fragment, as Qeet ID checks it.
+  if (resource !== undefined && (!URL.canParse(resource) || resource.includes("#"))) {
+    problems.push(
+      `QEET_ID_RESOURCE (resource) must be an absolute URI without a fragment, as registered in Qeet ID, such as https://orders.example.com; got ${JSON.stringify(resource)}.`,
+    );
+  }
+
   const sessionMaxAgeSeconds = options.sessionMaxAgeSeconds ?? DEFAULT_SESSION_MAX_AGE_SECONDS;
   if (!Number.isInteger(sessionMaxAgeSeconds) || sessionMaxAgeSeconds < 60 || sessionMaxAgeSeconds > MAX_SESSION_MAX_AGE_SECONDS) {
     problems.push(`sessionMaxAgeSeconds must be a whole number of seconds from 60 to ${MAX_SESSION_MAX_AGE_SECONDS} (400 days).`);
@@ -197,6 +214,7 @@ export function resolveConfig(options: QeetIDNextOptions = {}, env: Env = proces
     callbackPath,
     postLogoutRedirectUri,
     scope: scopes.join(" "),
+    resource,
     apiKey: read(options.apiKey, "QEET_ID_API_KEY"),
     basePath,
     routes,

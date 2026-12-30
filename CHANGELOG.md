@@ -6,6 +6,14 @@ All notable changes to Qeet ID for Next.js are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+
+- **A token for your own API: `resource` (RFC 8707).** Set `QEET_ID_RESOURCE`, or `createQeetID({ resource })`, to
+  the identifier of an API registered for your organization in Qeet ID, such as `https://orders.example.com`. It
+  goes on the authorization request, the code exchange and every renewal, and the access token's audience is that
+  resource alone. One per app: Qeet ID binds a sign-in to one resource. An unregistered one comes back as
+  `?authError=invalid_target`; after a change, a session signed in for another resource ends at its next renewal.
+
 ## [0.2.0] — 2026-12-17
 
 Follows the Qeet ID API's rename of tenant to organization and its single token endpoint, through

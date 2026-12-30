@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_URL, type CookieJar, post, signIn, testQeetID } from "./helpers/browser.js";
-import { MEERA, ORGANIZATION_ID, type FakeQeetID, fakeQeetID } from "./helpers/fake-qeet-id.js";
+import { DEFAULT_AUDIENCE, MEERA, ORDERS_API, ORGANIZATION_ID, type FakeQeetID, fakeQeetID } from "./helpers/fake-qeet-id.js";
 import { AccessTokenError, type QeetIDNext, QeetIDError, RETURN_TO_HEADER } from "../src/index.js";
 
 /** What next/headers sees: the request's cookies and headers, and whether cookies may be set here. */
@@ -38,6 +38,7 @@ let qeet: FakeQeetID;
 let qeetId: QeetIDNext;
 
 const refreshes = () => qeet.callsTo("POST /v1/oauth/token").filter((call) => call.form?.get("grant_type") === "refresh_token");
+const audienceOf = (token: string): unknown => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")).aud;
 
 function useJar(jar: CookieJar): void {
   request.cookies = new Map([...jar.cookies].map(([name, cookie]) => [name, cookie.value]));
@@ -130,7 +131,17 @@ describe("getAccessToken", () => {
     useJar((await signIn(qeetId, qeet)).jar);
     const token = await qeetId.getAccessToken();
     expect(token.split(".")).toHaveLength(3);
+    expect(audienceOf(token)).toBe(DEFAULT_AUDIENCE);
     expect(request.sets).toEqual([]);
+  });
+
+  it("returns a token for the resource when one is set, at sign-in and after a renewal", async () => {
+    qeetId = testQeetID(qeet, { resource: ORDERS_API });
+    useJar((await signIn(qeetId, qeet)).jar);
+    expect(audienceOf(await qeetId.getAccessToken())).toBe(ORDERS_API);
+    vi.setSystemTime(START + 590_000);
+    expect(audienceOf(await qeetId.getAccessToken())).toBe(ORDERS_API);
+    expect(refreshes()).toHaveLength(1);
   });
 
   it("renews near expiry in a Server Action or Route Handler, and stores the new cookie", async () => {

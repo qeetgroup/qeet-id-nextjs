@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseSession } from "@qeet-id/react/contract";
 import { APP_URL, CookieJar, get, post, signIn, testQeetID } from "./helpers/browser.js";
-import { BASE_URL, CLIENT_ID, ISSUER, MEERA, ORGANIZATION_ID, type FakeQeetID, fakeQeetID } from "./helpers/fake-qeet-id.js";
+import { BASE_URL, CLIENT_ID, ISSUER, MEERA, ORDERS_API, ORGANIZATION_ID, type FakeQeetID, fakeQeetID } from "./helpers/fake-qeet-id.js";
 import type { QeetIDNext } from "../src/index.js";
 
 const SESSION_COOKIE = "__Host-Http-qeet-id-session";
@@ -47,6 +47,15 @@ describe("GET /auth/sign-in", () => {
     expect(params.state).not.toBe(params.nonce);
     // The reserved parameters aren't sent: Qeet ID's authorize endpoint has none.
     expect(location.searchParams.has("organization")).toBe(false);
+    // No resource unless the app sets one.
+    expect(location.searchParams.has("resource")).toBe(false);
+  });
+
+  it("asks for a token for the app's API (RFC 8707) when a resource is set", async () => {
+    qeetId = testQeetID(qeet, { resource: ORDERS_API });
+    const response = await qeetId.handlers.GET(get("/auth/sign-in?returnTo=/orders"));
+    const location = new URL(response.headers.get("location") ?? "");
+    expect(location.searchParams.getAll("resource")).toEqual([ORDERS_API]);
   });
 
   it("keeps the pending sign-in in an encrypted, HttpOnly cookie sent only to the callback", async () => {
@@ -86,6 +95,24 @@ describe("GET /auth/callback", () => {
     expect(exchange?.form?.get("grant_type")).toBe("authorization_code");
     expect(exchange?.form?.get("code_verifier")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(exchange?.form?.get("redirect_uri")).toBe(`${APP_URL}/auth/callback`);
+    expect(exchange?.form?.has("resource")).toBe(false);
+  });
+
+  it("repeats the resource on the code exchange when one is set", async () => {
+    qeetId = testQeetID(qeet, { resource: ORDERS_API });
+    const { jar, location } = await signIn(qeetId, qeet, { returnTo: "/orders" });
+    expect(location).toBe(`${APP_URL}/orders`);
+    expect(jar.cookies.has(SESSION_COOKIE)).toBe(true);
+    const [exchange] = qeet.callsTo("POST /v1/oauth/token");
+    expect(exchange?.form?.get("resource")).toBe(ORDERS_API);
+  });
+
+  it("comes back with authError=invalid_target when the resource isn't registered for the organisation", async () => {
+    qeetId = testQeetID(qeet, { resource: "https://unregistered.brightleaffoods.in" });
+    const { jar, location } = await signIn(qeetId, qeet, { returnTo: "/orders" });
+    expect(location).toBe(`${APP_URL}/orders?authError=invalid_target`);
+    expect(jar.cookies.has(SESSION_COOKIE)).toBe(false);
+    expect(qeet.callsTo("POST /v1/oauth/token")).toHaveLength(0);
   });
 
   it("comes back without the last sign-in's authError", async () => {
