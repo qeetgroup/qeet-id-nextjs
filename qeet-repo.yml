@@ -59,7 +59,7 @@ defaults:
   scopes: openid profile email offline_access
   session_max_age_seconds: 604800
   renewal_margin_seconds: 60
-  renewal_reuse_seconds: 30
+  renewal_reuse_seconds: 60
   sign_in_cookie_max_age_seconds: 600
   cookie_chunk_characters: 3800
   qeet_id_timeout_ms: 10000
