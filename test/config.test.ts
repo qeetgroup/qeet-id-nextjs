@@ -34,6 +34,7 @@ describe("resolveConfig", () => {
       callbackPath: "/auth/callback",
       postLogoutRedirectUri: "https://app.brightleaffoods.in/",
       scope: DEFAULT_SCOPES.join(" "),
+      resource: undefined,
       apiKey: undefined,
       basePath: "/auth",
       secure: true,
@@ -60,6 +61,17 @@ describe("resolveConfig", () => {
     expect(config.scope).toBe("openid email");
     expect(config.secrets).toEqual(["b".repeat(32), "a".repeat(32)]);
     expect(config.apiKey).toBe("qk_test");
+  });
+
+  it("keeps the resource exactly as written, an https URL or a URN, and lets the option win", () => {
+    expect(resolveConfig({}, { ...ENV, QEET_ID_RESOURCE: " https://orders.brightleaffoods.in " }).resource).toBe(
+      "https://orders.brightleaffoods.in",
+    );
+    expect(resolveConfig({}, { ...ENV, QEET_ID_RESOURCE: "urn:brightleaf:orders" }).resource).toBe("urn:brightleaf:orders");
+    expect(
+      resolveConfig({ resource: "https://orders.brightleaffoods.in/v1" }, { ...ENV, QEET_ID_RESOURCE: "urn:brightleaf:orders" }).resource,
+    ).toBe("https://orders.brightleaffoods.in/v1");
+    expect(resolveConfig({}, { ...ENV, QEET_ID_RESOURCE: " " }).resource).toBeUndefined();
   });
 
   it("splits a comma-separated secret list for a rotation", () => {
@@ -94,6 +106,10 @@ describe("resolveConfig", () => {
     [{ QEET_ID_BASE_URL: "https://user:pass@api.id.qeet.in" }, /fragment or credentials/],
     [{ QEET_ID_REDIRECT_URI: "https://elsewhere.example/auth/callback" }, /on QEET_ID_APP_URL's origin/],
     [{ QEET_ID_SCOPES: "profile email" }, /must include openid/],
+    [{ QEET_ID_RESOURCE: "orders.brightleaffoods.in" }, /QEET_ID_RESOURCE \(resource\) must be an absolute URI without a fragment/],
+    [{ QEET_ID_RESOURCE: "/orders" }, /QEET_ID_RESOURCE \(resource\) must be an absolute URI/],
+    [{ QEET_ID_RESOURCE: "https://orders.brightleaffoods.in#v1" }, /without a fragment/],
+    [{ QEET_ID_RESOURCE: "https://orders.brightleaffoods.in#" }, /without a fragment/],
   ])("refuses %o", (overrides, message) => {
     expect(problems(() => resolveConfig({}, { ...ENV, ...overrides })).join("\n")).toMatch(message);
   });

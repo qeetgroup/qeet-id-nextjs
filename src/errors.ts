@@ -44,12 +44,12 @@ export type AccessTokenErrorCode =
   /** The session ended: it expired, or Qeet ID refused to renew it (signed out elsewhere, revoked, suspended). */
   | "session_ended"
   /**
-   * The access token has expired and needs renewing, but this is a Server
-   * Component, where Next.js can't write the session cookie. Renew in the
-   * proxy, a Server Action or a Route Handler.
+   * A renewal is needed (the access token expired, or this process holds
+   * none), but this is a Server Component, where Next.js can't write the
+   * session cookie. Renew in the proxy, a Server Action or a Route Handler.
    */
   | "cookies_read_only"
-  /** The access token has expired and Qeet ID couldn't be reached to renew it. Try again shortly. */
+  /** No access token is at hand and Qeet ID couldn't be reached to renew it. Try again shortly. */
   | "session_unavailable";
 
 /** `getAccessToken()` had no access token to give; `code` says why. */

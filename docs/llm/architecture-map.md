@@ -53,6 +53,7 @@
 | `docs/design-decisions/ADR-0002-encrypted-cookie-session.md` | A stateless session sealed with AES-256-GCM |
 | `docs/design-decisions/ADR-0003-renew-where-the-cookie-can-be-written.md` | Renew only where the cookie is written, once per refresh token |
 | `docs/design-decisions/ADR-0004-es-module-only.md` | ES module only |
+| `docs/design-decisions/ADR-0005-claims-and-refresh-token-in-the-cookie.md` | Only the claims and the refresh token in the cookie; access tokens in memory |
 
 ## Upstream
 

@@ -77,7 +77,7 @@ export function createRouteHandlers(config: Config, store: SessionStore, oidc: O
   // no organisation, login hint or sign-up hint, so `organization` and
   // `loginHint` are accepted and not sent (the contract reserves them).
   async function signIn(url: URL): Promise<Response> {
-    const returnTo = safeReturnTo(url.searchParams.get(SIGN_IN_PARAMETERS.returnTo), config.appOrigin) ?? "/";
+    const returnTo = withoutAuthError(safeReturnTo(url.searchParams.get(SIGN_IN_PARAMETERS.returnTo), config.appOrigin) ?? "/");
     let start: Awaited<ReturnType<Oidc["startSignIn"]>>;
     try {
       start = await oidc.startSignIn(returnTo);
@@ -127,6 +127,7 @@ export function createRouteHandlers(config: Config, store: SessionStore, oidc: O
       case "renewed":
         return jsonResponse<SessionResponse>(200, { session: toSession(renewal.session) }, await store.write(renewal.session, cookies));
       case "ended":
+        oidc.forget(stored);
         return jsonResponse<SessionResponse>(200, { session: null }, await store.write(null, cookies));
       case "unavailable":
         if (renewal.usable) return jsonResponse<SessionResponse>(200, { session: toSession(renewal.session) });
@@ -143,8 +144,9 @@ export function createRouteHandlers(config: Config, store: SessionStore, oidc: O
     if (body === undefined) return errorResponse(400, "invalid_request", 'The body must be JSON: { "returnTo"?: string }.');
     const returnTo = safeReturnTo(body.returnTo, config.appOrigin);
     const stored = await readAny(cookies);
+    if (stored !== null) oidc.forget(stored);
     if (stored?.refreshToken) await oidc.revoke(stored.refreshToken);
-    const redirectTo = await oidc.signOutUrl(stored?.idToken ?? null, returnTo);
+    const redirectTo = await oidc.signOutUrl(stored !== null, returnTo);
     return jsonResponse<SignOutResponse>(200, { redirectTo }, await store.write(null, cookies));
   }
 
@@ -175,6 +177,14 @@ export function createRouteHandlers(config: Config, store: SessionStore, oidc: O
   /** The session whatever its expiry, for signing out of what it holds. */
   async function readAny(cookies: RequestCookie[]) {
     return store.read(cookies, Number.NEGATIVE_INFINITY);
+  }
+
+  /** `path` without a failed sign-in's `authError`: a new sign-in doesn't bring the last one's failure back. */
+  function withoutAuthError(path: string): string {
+    const url = new URL(path, config.appOrigin);
+    if (!url.searchParams.has(AUTH_ERROR_PARAMETER)) return path;
+    url.searchParams.delete(AUTH_ERROR_PARAMETER);
+    return `${url.pathname}${url.search}${url.hash}`;
   }
 
   function withAuthError(returnTo: string, code: SignInErrorCode): string {
